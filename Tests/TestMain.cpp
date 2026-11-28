@@ -48,7 +48,7 @@ struct Meter
 
 // Runs the processor in real time for `seconds`; calls perSample(in, outL, outR) after the first second.
 template <typename Fn>
-static void runRealtime (LoopbackMixerProcessor& proc, double rate, int block, double seconds, float inAmp, Fn&& perSample,
+static void runRealtime (AblerouterProcessor& proc, double rate, int block, double seconds, float inAmp, Fn&& perSample,
                          std::function<void()> perSecond)
 {
     juce::AudioBuffer<float> buf (2, block);
@@ -97,7 +97,7 @@ int main()
     // ---------------- Phase 1: capture ----------------
     {
         std::printf ("\n[Phase 1] capture default output -> track\n");
-        LoopbackMixerProcessor proc;
+        AblerouterProcessor proc;
         proc.setPlayConfigDetails (2, 2, rate, block);
         proc.prepareToPlay (rate, block);
 
@@ -125,11 +125,11 @@ int main()
     // ---------------- Phase 2: send ----------------
     {
         std::printf ("\n[Phase 2] track input -> send to default output\n");
-        LoopbackMixerProcessor proc;
+        AblerouterProcessor proc;
         proc.setPlayConfigDetails (2, 2, rate, block);
         proc.apvts.getParameter ("extOn")->setValueNotifyingHost (0.0f);   // don't mix the capture back in
         proc.prepareToPlay (rate, block);
-        proc.setSendDevice (LoopbackMixerProcessor::sendDefault);
+        proc.setSendDevice (AblerouterProcessor::sendDefault);
 
         // Independent monitor: capture the default output and pull it at 48 kHz.
         LoopbackCapture monitor;

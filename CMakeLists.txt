@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LoopbackMixer VERSION 0.1.0)
+project(Ablerouter VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,12 +11,12 @@ endif()
 
 add_subdirectory(JUCE)
 
-juce_add_plugin(LoopbackMixer
+juce_add_plugin(Ablerouter
     COMPANY_NAME "LocalDev"
     PLUGIN_MANUFACTURER_CODE Lcdv
-    PLUGIN_CODE Lbmx
+    PLUGIN_CODE Ablr
     FORMATS VST3
-    PRODUCT_NAME "Loopback Mixer"
+    PRODUCT_NAME "Ablerouter"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -32,15 +32,15 @@ set(LBM_SOURCES
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
-target_sources(LoopbackMixer PRIVATE ${LBM_SOURCES})
+target_sources(Ablerouter PRIVATE ${LBM_SOURCES})
 
-target_compile_definitions(LoopbackMixer PUBLIC
+target_compile_definitions(Ablerouter PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-target_link_libraries(LoopbackMixer
+target_link_libraries(Ablerouter
     PRIVATE
         juce::juce_audio_utils
         ole32
@@ -51,11 +51,11 @@ target_link_libraries(LoopbackMixer
         juce::juce_recommended_warning_flags)
 
 # Console test: runs the processor against real loopback capture without a DAW.
-juce_add_console_app(LoopbackMixerTest PRODUCT_NAME "LoopbackMixerTest")
-target_sources(LoopbackMixerTest PRIVATE Tests/TestMain.cpp ${LBM_SOURCES})
-target_include_directories(LoopbackMixerTest PRIVATE Source)
-target_compile_definitions(LoopbackMixerTest PRIVATE
+juce_add_console_app(AblerouterTest PRODUCT_NAME "AblerouterTest")
+target_sources(AblerouterTest PRIVATE Tests/TestMain.cpp ${LBM_SOURCES})
+target_include_directories(AblerouterTest PRIVATE Source)
+target_compile_definitions(AblerouterTest PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 LBM_NO_PLUGIN_ENTRY=1)
-target_link_libraries(LoopbackMixerTest PRIVATE
+target_link_libraries(AblerouterTest PRIVATE
     juce::juce_audio_utils ole32 avrt
     juce::juce_recommended_config_flags)

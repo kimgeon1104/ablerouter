@@ -38,7 +38,7 @@ namespace
     }
 }
 
-LoopbackMixerEditor::LoopbackMixerEditor (LoopbackMixerProcessor& p)
+AblerouterEditor::AblerouterEditor (AblerouterProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     setupHeading (captureLabel);
@@ -104,12 +104,12 @@ LoopbackMixerEditor::LoopbackMixerEditor (LoopbackMixerProcessor& p)
     startTimerHz (10);
 }
 
-LoopbackMixerEditor::~LoopbackMixerEditor()
+AblerouterEditor::~AblerouterEditor()
 {
     stopTimer();
 }
 
-void LoopbackMixerEditor::refreshDevices()
+void AblerouterEditor::refreshDevices()
 {
     const auto devices = LoopbackCapture::listRenderDevices();
 
@@ -151,16 +151,16 @@ void LoopbackMixerEditor::refreshDevices()
 
     fill (captureBox, captureIds, { { "Windows default output", "" } }, proc.getCaptureDeviceId());
     fill (sendBox, sendValues,
-          { { "Off", "" }, { "Windows default output", LoopbackMixerProcessor::sendDefault } },
+          { { "Off", "" }, { "Windows default output", AblerouterProcessor::sendDefault } },
           proc.getSendDevice());
 
     updateWarning();
 }
 
-void LoopbackMixerEditor::updateWarning()
+void AblerouterEditor::updateWarning()
 {
     const auto send = proc.getSendDevice();
-    const auto sendId = send == LoopbackMixerProcessor::sendDefault ? juce::String() : send;
+    const auto sendId = send == AblerouterProcessor::sendDefault ? juce::String() : send;
     const bool sameDevice = send.isNotEmpty() && sendId == proc.getCaptureDeviceId();
 
     if (sameDevice)
@@ -178,7 +178,7 @@ void LoopbackMixerEditor::updateWarning()
     }
 }
 
-void LoopbackMixerEditor::timerCallback()
+void AblerouterEditor::timerCallback()
 {
     // Capture status
     {
@@ -231,13 +231,13 @@ void LoopbackMixerEditor::timerCallback()
     }
 }
 
-void LoopbackMixerEditor::paint (juce::Graphics& g)
+void AblerouterEditor::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
 
     g.setColour (juce::Colours::white);
     g.setFont (juce::FontOptions (18.0f, juce::Font::bold));
-    g.drawText ("Loopback Mixer", 16, 8, 300, 26, juce::Justification::centredLeft);
+    g.drawText ("Ablerouter", 16, 8, 300, 26, juce::Justification::centredLeft);
 
     g.setColour (panel);
     g.fillRoundedRectangle (captureArea.toFloat(), 6.0f);
@@ -249,7 +249,7 @@ void LoopbackMixerEditor::paint (juce::Graphics& g)
     g.fillRect (sendArea.getX(), sendArea.getY() + 8, 3, 20);
 }
 
-void LoopbackMixerEditor::resized()
+void AblerouterEditor::resized()
 {
     const int w = getWidth();
 

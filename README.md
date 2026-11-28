@@ -1,4 +1,4 @@
-# Loopback Mixer (VST3, Windows)
+# Ablerouter (VST3, Windows)
 
 Ableton Live용 오디오 이펙트 플러그인. 양방향으로 동작합니다.
 
@@ -9,8 +9,8 @@ Ableton Live용 오디오 이펙트 플러그인. 양방향으로 동작합니�
 
 ## 설치
 
-1. [Releases](https://github.com/kimgeon1104/loopback-mixer/releases)에서 `LoopbackMixer-vX.Y.Z-win64-vst3.zip` 다운로드
-2. 압축을 풀어 `Loopback Mixer.vst3` 폴더를 `C:\Program Files\Common Files\VST3\` 에 복사 (관리자 권한 필요)
+1. [Releases](https://github.com/kimgeon1104/ablerouter/releases)에서 `Ablerouter-vX.Y.Z-win64-vst3.zip` 다운로드
+2. 압축을 풀어 `Ablerouter.vst3` 폴더를 `C:\Program Files\Common Files\VST3\` 에 복사 (관리자 권한 필요)
 3. Live → 설정 → Plug-Ins → **Rescan** → 오디오 이펙트로 트랙에 추가
 
 Windows 10/11 64-bit 전용 (WASAPI 사용).
@@ -39,17 +39,17 @@ Windows 10/11 64-bit 전용 (WASAPI 사용).
 필요: Visual Studio 2022 C++ Build Tools, Windows SDK, CMake, Ninja.
 
 ```
-git clone --recursive https://github.com/kimgeon1104/loopback-mixer.git
-cd loopback-mixer
+git clone --recursive https://github.com/kimgeon1104/ablerouter.git
+cd ablerouter
 vcvars64.bat
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 cmake --build build
 ```
 
-결과물: `build/LoopbackMixer_artefacts/Release/VST3/Loopback Mixer.vst3`
+결과물: `build/Ablerouter_artefacts/Release/VST3/Ablerouter.vst3`
 → `C:\Program Files\Common Files\VST3\` 에 복사 후 Live에서 플러그인 재스캔.
 
-`build/LoopbackMixerTest_artefacts/Release/LoopbackMixerTest.exe` 는 DAW 없이 실제 장치로
+`build/AblerouterTest_artefacts/Release/AblerouterTest.exe` 는 DAW 없이 실제 장치로
 Capture/Send 경로를 검증합니다 (기본 출력 장치로 작은 테스트 톤이 몇 초간 재생됨).
 
 ## 라이선스

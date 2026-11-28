@@ -7,11 +7,11 @@
 // Two directions:
 //  - Capture: what an output device is playing (WASAPI loopback) is mixed into the track.
 //  - Send:    the track's input is also played on another output device.
-class LoopbackMixerProcessor : public juce::AudioProcessor
+class AblerouterProcessor : public juce::AudioProcessor
 {
 public:
-    LoopbackMixerProcessor();
-    ~LoopbackMixerProcessor() override;
+    AblerouterProcessor();
+    ~AblerouterProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -22,7 +22,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override                     { return true; }
 
-    const juce::String getName() const override         { return "Loopback Mixer"; }
+    const juce::String getName() const override         { return "Ablerouter"; }
     bool acceptsMidi() const override                   { return false; }
     bool producesMidi() const override                  { return false; }
     bool isMidiEffect() const override                  { return false; }
@@ -78,5 +78,5 @@ private:
     double hostRate = 44100.0;
     uint32_t lastGeneration = 0;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoopbackMixerProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AblerouterProcessor)
 };

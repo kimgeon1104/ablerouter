@@ -11,7 +11,7 @@ namespace
     }
 }
 
-juce::AudioProcessorValueTreeState::ParameterLayout LoopbackMixerProcessor::createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout AblerouterProcessor::createLayout()
 {
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
@@ -32,11 +32,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout LoopbackMixerProcessor::crea
     return layout;
 }
 
-LoopbackMixerProcessor::LoopbackMixerProcessor()
+AblerouterProcessor::AblerouterProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "LoopbackMixer", createLayout())
+      apvts (*this, nullptr, "Ablerouter", createLayout())
 {
     extGainParam  = apvts.getRawParameterValue ("extGain");
     inGainParam   = apvts.getRawParameterValue ("inGain");
@@ -48,13 +48,13 @@ LoopbackMixerProcessor::LoopbackMixerProcessor()
     apvts.state.setProperty ("sendDevice", juce::String(), nullptr);
 }
 
-LoopbackMixerProcessor::~LoopbackMixerProcessor()
+AblerouterProcessor::~AblerouterProcessor()
 {
     render.setTarget (false, {});
     capture.stop();
 }
 
-bool LoopbackMixerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool AblerouterProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
     if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
@@ -62,7 +62,7 @@ bool LoopbackMixerProcessor::isBusesLayoutSupported (const BusesLayout& layouts)
     return layouts.getMainInputChannelSet() == out;
 }
 
-void LoopbackMixerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+void AblerouterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     hostRate = sampleRate;
     const size_t size = (size_t) juce::jmax (samplesPerBlock, 1) * 2;
@@ -82,7 +82,7 @@ void LoopbackMixerProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     capture.start();
 }
 
-void LoopbackMixerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -167,29 +167,29 @@ void LoopbackMixerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     }
 }
 
-void LoopbackMixerProcessor::setCaptureDeviceId (const juce::String& id)
+void AblerouterProcessor::setCaptureDeviceId (const juce::String& id)
 {
     apvts.state.setProperty ("deviceId", id, nullptr);
     capture.setDevice (id.toWideCharPointer());
 }
 
-juce::String LoopbackMixerProcessor::getCaptureDeviceId() const
+juce::String AblerouterProcessor::getCaptureDeviceId() const
 {
     return apvts.state.getProperty ("deviceId").toString();
 }
 
-void LoopbackMixerProcessor::setSendDevice (const juce::String& value)
+void AblerouterProcessor::setSendDevice (const juce::String& value)
 {
     apvts.state.setProperty ("sendDevice", value, nullptr);
     applySendDevice();
 }
 
-juce::String LoopbackMixerProcessor::getSendDevice() const
+juce::String AblerouterProcessor::getSendDevice() const
 {
     return apvts.state.getProperty ("sendDevice").toString();
 }
 
-void LoopbackMixerProcessor::applySendDevice()
+void AblerouterProcessor::applySendDevice()
 {
     const auto value = getSendDevice();
     const bool enabled = value.isNotEmpty();
@@ -197,14 +197,14 @@ void LoopbackMixerProcessor::applySendDevice()
     render.setTarget (enabled, id.toWideCharPointer());
 }
 
-void LoopbackMixerProcessor::getStateInformation (juce::MemoryBlock& destData)
+void AblerouterProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
-void LoopbackMixerProcessor::setStateInformation (const void* data, int sizeInBytes)
+void AblerouterProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
     {
@@ -217,12 +217,12 @@ void LoopbackMixerProcessor::setStateInformation (const void* data, int sizeInBy
     }
 }
 
-juce::AudioProcessorEditor* LoopbackMixerProcessor::createEditor()
+juce::AudioProcessorEditor* AblerouterProcessor::createEditor()
 {
-    return new LoopbackMixerEditor (*this);
+    return new AblerouterEditor (*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new LoopbackMixerProcessor();
+    return new AblerouterProcessor();
 }

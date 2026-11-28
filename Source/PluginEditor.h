@@ -3,12 +3,12 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
 
-class LoopbackMixerEditor : public juce::AudioProcessorEditor,
+class AblerouterEditor : public juce::AudioProcessorEditor,
                             private juce::Timer
 {
 public:
-    explicit LoopbackMixerEditor (LoopbackMixerProcessor&);
-    ~LoopbackMixerEditor() override;
+    explicit AblerouterEditor (AblerouterProcessor&);
+    ~AblerouterEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -21,7 +21,7 @@ private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
-    LoopbackMixerProcessor& proc;
+    AblerouterProcessor& proc;
 
     // Capture section
     juce::Label captureLabel { {}, "Capture from output device  ->  mixed into this track" };
@@ -49,5 +49,5 @@ private:
 
     juce::Rectangle<int> captureArea, sendArea;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoopbackMixerEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AblerouterEditor)
 };
