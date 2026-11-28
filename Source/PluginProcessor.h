@@ -3,10 +3,13 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "LoopbackCapture.h"
 #include "DeviceRender.h"
+#include "TrackBus.h"
 
-// Two directions:
-//  - Capture: what an output device is playing (WASAPI loopback) is mixed into the track.
-//  - Send:    the track's input is also played on another output device.
+// Routing for one Live track:
+//  - Capture:     an output device's playback (loopback) or an input device is mixed into the track.
+//  - Send:        the track's input is also played on another output device.
+//  - Track FROM:  the inputs of other Ablerouter instances (other tracks) are mixed into this track.
+//  - Track TO:    this track's input is offered to other Ablerouter instances.
 class AblerouterProcessor : public juce::AudioProcessor
 {
 public:
@@ -36,6 +39,17 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
+    void updateTrackProperties (const TrackProperties& properties) override;
+
+    // --- Track routing (message thread)
+    juce::String getNodeName() const;                    // what other instances see
+    juce::String getCustomName() const;
+    void setCustomName (const juce::String& name);       // "" = use Live's track name
+    std::vector<TrackBus::PeerInfo> getPeers() const;
+    void setReceiveFrom (uint64_t peerUid, bool shouldReceive);
+    void setSendTo (uint64_t peerUid, bool shouldSend);
+    bool isInFeedbackLoop() const;
+    int getBusSlot() const noexcept                      { return busSlot; }
 
     // Message-thread API used by the editor.
     // Capture device: "" = Windows default output.
@@ -58,7 +72,9 @@ public:
     std::atomic<int> underruns { 0 };
 
     // Peak meters (post-gain), max since the editor last read them.
-    std::atomic<float> meterTrack { 0.0f }, meterCapture { 0.0f }, meterSend { 0.0f }, meterOut { 0.0f };
+    std::atomic<float> meterTrack { 0.0f }, meterCapture { 0.0f }, meterSend { 0.0f }, meterOut { 0.0f },
+                       meterTrkFrom { 0.0f }, meterTrkTo { 0.0f };
+    std::atomic<int> trkSources { 0 };   // how many tracks are routed in
     static float takePeak (std::atomic<float>& m) noexcept      { return m.exchange (0.0f); }
 
     // Capture device value that closes the capture device.
@@ -68,6 +84,28 @@ public:
 
 private:
     void applySendDevice();
+    void publishNode();                                  // push name/uid/routing to the bus
+    void receiveTracks (int numSamples);                 // audio thread
+    static std::set<uint64_t> parseUids (const juce::String&);
+    static juce::String formatUids (const std::set<uint64_t>&);
+
+    // Track routing state (message thread); persisted in apvts.state.
+    mutable std::mutex nodeLock;
+    uint64_t nodeUid = 0;
+    juce::String trackName, customName;
+    std::set<uint64_t> fromSet, toSet;
+    int busSlot = -1;
+
+    // Audio-thread state per source slot.
+    std::array<int64_t, TrackBus::maxNodes> srcReadPos {};
+    std::array<uint32_t, TrackBus::maxNodes> srcGeneration {};
+    uint64_t lastMask[2] { 0, 0 };
+    std::vector<float> trkL, trkR, pubL, pubR;
+    std::atomic<float>* trkFromOnParam = nullptr;
+    std::atomic<float>* trkFromGainParam = nullptr;
+    std::atomic<float>* trkToOnParam = nullptr;
+    std::atomic<float>* trkToGainParam = nullptr;
+    juce::SmoothedValue<float> trkFromGainSmoothed, trkToGainSmoothed;
 
     static void updatePeak (std::atomic<float>& m, float v) noexcept
     {

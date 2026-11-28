@@ -7,6 +7,7 @@ namespace
     const juce::Colour accent  (0xff4fb3ff);   // capture
     const juce::Colour accent2 (0xff7ee0a1);   // send
     const juce::Colour accent3 (0xffc7a6ff);   // track / output
+    const juce::Colour accent4 (0xffffc46b);   // track routing
     const juce::Colour textDim (0xffa0a7b4);
     const juce::Colour warnCol (0xffffb454);
     const juce::Colour errCol  (0xffff6b6b);
@@ -26,6 +27,12 @@ namespace
     {
         l.setColour (juce::Label::textColourId, juce::Colours::white);
         l.setFont (juce::FontOptions (13.5f, juce::Font::bold));
+    }
+
+    void setupSubHeading (juce::Label& l)
+    {
+        l.setColour (juce::Label::textColourId, textDim);
+        l.setFont (juce::FontOptions (12.0f, juce::Font::bold));
     }
 
     void setupStatus (juce::Label& l)
@@ -94,7 +101,6 @@ void LevelMeter::paint (juce::Graphics& g)
     const float y = toY (level);
     g.fillRect (juce::Rectangle<float> (b.getX() + 2.0f, y, b.getWidth() - 4.0f, b.getBottom() - y).reduced (0.0f, 1.0f));
 
-    // 0 dBFS line and peak-hold tick.
     g.setColour (juce::Colours::white.withAlpha (0.25f));
     g.drawHorizontalLine ((int) toY (1.0f), b.getX(), b.getRight());
 
@@ -106,11 +112,82 @@ void LevelMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+PeerList::PeerList()
+{
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (true, false);
+    addAndMakeVisible (viewport);
+
+    empty.setText ("No other Ablerouter yet.\nAdd Ablerouter to another track.", juce::dontSendNotification);
+    empty.setJustificationType (juce::Justification::centred);
+    empty.setColour (juce::Label::textColourId, textDim);
+    empty.setFont (juce::FontOptions (12.0f));
+    addChildComponent (empty);
+}
+
+void PeerList::setPeers (const std::vector<TrackBus::PeerInfo>& peers, bool isFromList)
+{
+    rows.clear();
+
+    for (const auto& p : peers)
+    {
+        const bool mine   = isFromList ? p.iReceive : p.iSend;
+        const bool theirs = isFromList ? p.peerSendsToMe : p.peerReceivesFromMe;
+
+        juce::String text = p.name;
+        if (theirs && ! mine)
+            text << (isFromList ? "   (set in its TO list)" : "   (set in its FROM list)");
+
+        auto b = std::make_unique<juce::ToggleButton> (text);
+        b->setToggleState (mine || theirs, juce::dontSendNotification);
+        b->setColour (juce::ToggleButton::tickColourId, accent4);
+        b->setColour (juce::ToggleButton::textColourId, juce::Colours::white);
+
+        // A link made on the other plugin is changed there, not here.
+        if (theirs && ! mine)
+            b->setEnabled (false);
+
+        const auto uid = p.uid;
+        auto* raw = b.get();
+        b->onClick = [this, uid, raw] { if (onToggle) onToggle (uid, raw->getToggleState()); };
+
+        content.addAndMakeVisible (*b);
+        rows.push_back (std::move (b));
+    }
+
+    empty.setVisible (rows.empty());
+    resized();
+}
+
+void PeerList::paint (juce::Graphics& g)
+{
+    g.setColour (juce::Colour (0xff1f2228));
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+}
+
+void PeerList::resized()
+{
+    viewport.setBounds (getLocalBounds().reduced (4));
+    empty.setBounds (getLocalBounds());
+
+    const int rowH = 24;
+    const int w = viewport.getWidth() - viewport.getScrollBarThickness();
+    content.setSize (w, std::max (viewport.getHeight(), (int) rows.size() * rowH));
+
+    int y = 0;
+    for (auto& r : rows)
+    {
+        r->setBounds (4, y, w - 8, rowH);
+        y += rowH;
+    }
+}
+
+//==============================================================================
 AblerouterEditor::AblerouterEditor (AblerouterProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
-    // --- Routing rows
-    for (auto* l : { &captureLabel, &sendLabel })
+    // --- Device rows
+    for (auto* l : { &captureLabel, &sendLabel, &tracksLabel })
     {
         setupHeading (*l);
         addAndMakeVisible (*l);
@@ -140,22 +217,49 @@ AblerouterEditor::AblerouterEditor (AblerouterProcessor& p)
 
     setupToggle (captureButton, accent, "CAPTURE");
     setupToggle (sendButton, accent2, "SEND");
-    addAndMakeVisible (captureButton);
-    addAndMakeVisible (sendButton);
+    setupToggle (trkFromButton, accent4, "FROM");
+    setupToggle (trkToButton, accent4, "TO");
+    for (auto* b : { &captureButton, &sendButton, &trkFromButton, &trkToButton })
+        addAndMakeVisible (*b);
+
     captureOnAtt = std::make_unique<ButtonAttachment> (proc.apvts, "extOn", captureButton);
     sendOnAtt    = std::make_unique<ButtonAttachment> (proc.apvts, "sendOn", sendButton);
+    trkFromOnAtt = std::make_unique<ButtonAttachment> (proc.apvts, "trkFromOn", trkFromButton);
+    trkToOnAtt   = std::make_unique<ButtonAttachment> (proc.apvts, "trkToOn", trkToButton);
 
-    for (auto* l : { &captureStatus, &sendStatus })
+    for (auto* l : { &captureStatus, &sendStatus, &trackStatus })
     {
         setupStatus (*l);
         addAndMakeVisible (*l);
     }
 
+    // --- Track routing
+    for (auto* l : { &nameLabel, &fromLabel, &toLabel })
+    {
+        setupSubHeading (*l);
+        addAndMakeVisible (*l);
+    }
+
+    nameEditor.setText (proc.getCustomName(), juce::dontSendNotification);
+    nameEditor.setTextToShowWhenEmpty ("(Live track name)", textDim);
+    nameEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1f2228));
+    nameEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff3a3f4a));
+    nameEditor.onReturnKey = [this] { proc.setCustomName (nameEditor.getText()); };
+    nameEditor.onFocusLost = [this] { proc.setCustomName (nameEditor.getText()); };
+    addAndMakeVisible (nameEditor);
+
+    fromList.onToggle = [this] (uint64_t uid, bool on) { proc.setReceiveFrom (uid, on); };
+    toList.onToggle   = [this] (uint64_t uid, bool on) { proc.setSendTo (uid, on); };
+    addAndMakeVisible (fromList);
+    addAndMakeVisible (toList);
+
     // --- Mixer strips
     struct Def { Strip* s; const char* title; juce::Colour c; bool meter; bool knob; };
     for (auto d : { Def { &track, "TRACK", accent3, true, true },
                     Def { &captured, "CAPTURE", accent, true, true },
+                    Def { &trkFrom, "TRK FROM", accent4, true, true },
                     Def { &send, "SEND", accent2, true, true },
+                    Def { &trkTo, "TRK TO", accent4, true, true },
                     Def { &output, "OUTPUT", accent3, true, false },
                     Def { &buffer, "BUFFER", textDim, false, true } })
     {
@@ -186,7 +290,9 @@ AblerouterEditor::AblerouterEditor (AblerouterProcessor& p)
 
     trackAtt   = std::make_unique<SliderAttachment> (proc.apvts, "inGain", track.knob);
     captureAtt = std::make_unique<SliderAttachment> (proc.apvts, "extGain", captured.knob);
+    trkFromAtt = std::make_unique<SliderAttachment> (proc.apvts, "trkFromGain", trkFrom.knob);
     sendAtt    = std::make_unique<SliderAttachment> (proc.apvts, "sendGain", send.knob);
+    trkToAtt   = std::make_unique<SliderAttachment> (proc.apvts, "trkToGain", trkTo.knob);
     bufferAtt  = std::make_unique<SliderAttachment> (proc.apvts, "bufferMs", buffer.knob);
 
     warning.setFont (juce::FontOptions (11.5f));
@@ -194,8 +300,9 @@ AblerouterEditor::AblerouterEditor (AblerouterProcessor& p)
     addAndMakeVisible (warning);
 
     refreshDevices();
+    refreshPeers();
 
-    setSize (560, 600);
+    setSize (760, 720);
     startTimerHz (30);
 }
 
@@ -269,6 +376,19 @@ void AblerouterEditor::refreshDevices()
     updateWarning();
 }
 
+void AblerouterEditor::refreshPeers()
+{
+    const auto peers = proc.getPeers();
+    fromList.setPeers (peers, true);
+    toList.setPeers (peers, false);
+    peerVersion = TrackBus::instance().getVersion();
+
+    if (! nameEditor.hasKeyboardFocus (true))
+        nameEditor.setText (proc.getCustomName(), juce::dontSendNotification);
+
+    updateWarning();
+}
+
 void AblerouterEditor::updateWarning()
 {
     const auto sendValue = proc.getSendDevice();
@@ -280,6 +400,13 @@ void AblerouterEditor::updateWarning()
         warning.setColour (juce::Label::textColourId, errCol);
         warning.setText ("Send and Capture use the same device: what you send is captured back into the track "
                          "(feedback loop). Pick different devices or switch one of them off.",
+                         juce::dontSendNotification);
+    }
+    else if (proc.isInFeedbackLoop())
+    {
+        warning.setColour (juce::Label::textColourId, errCol);
+        warning.setText ("Track routing loop: this track's audio comes back to it through FROM/TO links "
+                         "(each pass adds ~2 blocks of delay and can build up). Remove one of the links.",
                          juce::dontSendNotification);
     }
     else
@@ -304,13 +431,13 @@ void AblerouterEditor::updateCaptureStatus()
             const float peak = cap.takePeak();
             const bool isOutput = cap.isSourceOutput();
 
-            text << (isOutput ? "Output: " : "Input: ") << name << "  |  "
-                 << juce::String (cap.getSampleRate(), 0) << " Hz, " << cap.getChannels() << " ch\n";
+            text << (isOutput ? "Output: " : "Input: ") << name << "\n"
+                 << juce::String (cap.getSampleRate(), 0) << " Hz, " << cap.getChannels() << " ch  |  ";
             if (proc.streaming.load())
                 text << "buffer " << juce::String (proc.fillMs.load(), 1) << " ms";
             else
                 text << "waiting for sound...";
-            text << "  |  dropouts " << proc.underruns.load() << "  |  ";
+            text << "  |  dropouts " << proc.underruns.load() << "\n";
 
             if (peak > 0.0f)
             {
@@ -323,10 +450,9 @@ void AblerouterEditor::updateCaptureStatus()
                 text << "source silent";
 
                 // Data keeps arriving but is pure digital silence for 3 s.
-                if (isOutput && proc.streaming.load() && silentTicks > 90)
+                if (isOutput && proc.streaming.load() && silentTicks > 30)
                 {
-                    text << "\nThis device's loopback gives only silence. Some virtual drivers (e.g. VB-Matrix VAIO) "
-                            "do this - pick its input device (e.g. VBMatrix Out) instead.";
+                    text << " - this loopback gives only silence (e.g. VB-Matrix VAIO). Use its input device instead.";
                     colour = warnCol;
                 }
             }
@@ -354,7 +480,7 @@ void AblerouterEditor::updateSendStatus()
     switch (r.getState())
     {
         case DeviceRender::State::Running:
-            text << name << "  |  " << juce::String (r.getDeviceRate(), 0) << " Hz, " << r.getDeviceChannels() << " ch\n";
+            text << name << "\n" << juce::String (r.getDeviceRate(), 0) << " Hz, " << r.getDeviceChannels() << " ch  |  ";
             if (r.isStreaming())
                 text << "buffer " << juce::String (r.getFillMs(), 1) << " ms";
             else
@@ -370,21 +496,36 @@ void AblerouterEditor::updateSendStatus()
     sendStatus.setText (text, juce::dontSendNotification);
 }
 
+void AblerouterEditor::updateTrackStatus()
+{
+    const int n = proc.trkSources.load();
+    juce::String text;
+    text << "This plugin appears to other tracks as \"" << proc.getNodeName() << "\"  |  receiving from "
+         << n << (n == 1 ? " track" : " tracks") << "  |  track-to-track delay: 1-2 audio blocks";
+    trackStatus.setText (text, juce::dontSendNotification);
+}
+
 void AblerouterEditor::timerCallback()
 {
     track.meter.push (AblerouterProcessor::takePeak (proc.meterTrack));
     captured.meter.push (AblerouterProcessor::takePeak (proc.meterCapture));
+    trkFrom.meter.push (AblerouterProcessor::takePeak (proc.meterTrkFrom));
     send.meter.push (AblerouterProcessor::takePeak (proc.meterSend));
+    trkTo.meter.push (AblerouterProcessor::takePeak (proc.meterTrkTo));
     output.meter.push (AblerouterProcessor::takePeak (proc.meterOut));
 
-    for (auto* s : { &track, &captured, &send, &output })
+    for (auto* s : { &track, &captured, &trkFrom, &send, &trkTo, &output })
         s->value.setText (dbText (s->meter.getHold()), juce::dontSendNotification);
+
+    if (TrackBus::instance().getVersion() != peerVersion)
+        refreshPeers();
 
     // Status text doesn't need 30 Hz.
     if (++statusTick % 3 == 0)
     {
         updateCaptureStatus();
         updateSendStatus();
+        updateTrackStatus();
     }
 }
 
@@ -397,66 +538,96 @@ void AblerouterEditor::paint (juce::Graphics& g)
     g.drawText ("Ablerouter", 16, 8, 300, 26, juce::Justification::centredLeft);
 
     g.setColour (panel);
-    for (auto r : { captureArea, sendArea, mixerArea })
+    for (auto r : { captureArea, sendArea, tracksArea, mixerArea })
         g.fillRoundedRectangle (r.toFloat(), 6.0f);
 
-    g.setColour (accent);
-    g.fillRect (captureArea.getX(), captureArea.getY() + 8, 3, 20);
-    g.setColour (accent2);
-    g.fillRect (sendArea.getX(), sendArea.getY() + 8, 3, 20);
+    auto stripe = [&g] (juce::Rectangle<int> r, juce::Colour c)
+    {
+        g.setColour (c);
+        g.fillRect (r.getX(), r.getY() + 8, 3, 20);
+    };
+    stripe (captureArea, accent);
+    stripe (sendArea, accent2);
+    stripe (tracksArea, accent4);
 }
 
 void AblerouterEditor::resized()
 {
     const int w = getWidth();
     const int pad = 10;
+    const int colW = (w - 3 * pad) / 2;
 
-    captureArea = { pad, 40, w - 2 * pad, 124 };
-    sendArea    = { pad, captureArea.getBottom() + 8, w - 2 * pad, 100 };
-    mixerArea   = { pad, sendArea.getBottom() + 8, w - 2 * pad, 260 };
+    captureArea = { pad, 40, colW, 150 };
+    sendArea    = { captureArea.getRight() + pad, 40, w - captureArea.getRight() - 2 * pad, 150 };
+    tracksArea  = { pad, captureArea.getBottom() + 8, w - 2 * pad, 210 };
+    mixerArea   = { pad, tracksArea.getBottom() + 8, w - 2 * pad, 250 };
 
-    const int toggleW = 120, refreshW = 76;
-
-    // Capture row
+    // Capture
     {
         auto a = captureArea.reduced (pad, 6);
         captureLabel.setBounds (a.removeFromTop (22));
-        a.removeFromTop (4);
-        auto row = a.removeFromTop (28);
-        captureButton.setBounds (row.removeFromRight (toggleW));
-        row.removeFromRight (6);
-        refreshButton.setBounds (row.removeFromRight (refreshW));
-        row.removeFromRight (6);
-        captureBox.setBounds (row);
+        a.removeFromTop (2);
+        captureBox.setBounds (a.removeFromTop (26));
+        a.removeFromTop (6);
+        auto row = a.removeFromTop (26);
+        captureButton.setBounds (row.removeFromRight (120));
+        refreshButton.setBounds (row.removeFromLeft (76));
         a.removeFromTop (6);
         captureStatus.setBounds (a);
     }
 
-    // Send row
+    // Send
     {
         auto a = sendArea.reduced (pad, 6);
         sendLabel.setBounds (a.removeFromTop (22));
-        a.removeFromTop (4);
-        auto row = a.removeFromTop (28);
-        sendButton.setBounds (row.removeFromRight (toggleW));
-        row.removeFromRight (6);
-        sendBox.setBounds (row);
+        a.removeFromTop (2);
+        sendBox.setBounds (a.removeFromTop (26));
+        a.removeFromTop (6);
+        sendButton.setBounds (a.removeFromTop (26).removeFromRight (120));
         a.removeFromTop (6);
         sendStatus.setBounds (a);
     }
 
-    // Mixer strips
+    // Tracks
+    {
+        auto a = tracksArea.reduced (pad, 6);
+        auto top = a.removeFromTop (24);
+        nameEditor.setBounds (top.removeFromRight (200).reduced (0, 1));
+        nameLabel.setBounds (top.removeFromRight (140));
+        tracksLabel.setBounds (top);
+
+        trackStatus.setBounds (a.removeFromBottom (18));
+        a.removeFromTop (6);
+
+        auto left = a.removeFromLeft ((a.getWidth() - pad) / 2);
+        a.removeFromLeft (pad);
+        auto right = a;
+
+        auto layoutColumn = [] (juce::Rectangle<int> col, juce::Label& label, juce::TextButton& button, PeerList& list)
+        {
+            auto head = col.removeFromTop (26);
+            button.setBounds (head.removeFromRight (90));
+            label.setBounds (head);
+            col.removeFromTop (4);
+            list.setBounds (col.withTrimmedBottom (4));
+        };
+
+        layoutColumn (left, fromLabel, trkFromButton, fromList);
+        layoutColumn (right, toLabel, trkToButton, toList);
+    }
+
+    // Mixer
     {
         auto a = mixerArea.reduced (pad, 8);
-        const int stripW = a.getWidth() / 5;
+        const int stripW = a.getWidth() / 7;
 
-        for (auto* s : { &track, &captured, &send, &output, &buffer })
+        for (auto* s : { &track, &captured, &trkFrom, &send, &trkTo, &output, &buffer })
         {
             auto col = a.removeFromLeft (stripW);
             s->title.setBounds (col.removeFromTop (18));
             col.removeFromTop (4);
 
-            auto meterArea = col.removeFromTop (132);
+            auto meterArea = col.removeFromTop (124);
             if (s->hasMeter)
                 s->meter.setBounds (meterArea.withSizeKeepingCentre (18, meterArea.getHeight()));
 
@@ -468,9 +639,9 @@ void AblerouterEditor::resized()
             if (s->hasKnob)
             {
                 if (! s->hasMeter)   // buffer: centre the knob in the strip
-                    s->knob.setBounds (col.withY (s->title.getBottom() + 40).withHeight (90).reduced (6, 0));
+                    s->knob.setBounds (col.withY (s->title.getBottom() + 40).withHeight (90).reduced (4, 0));
                 else
-                    s->knob.setBounds (col.reduced (6, 0));
+                    s->knob.setBounds (col.reduced (4, 0));
             }
         }
     }

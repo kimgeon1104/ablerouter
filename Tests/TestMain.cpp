@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
+#include <random>
 #include <thread>
 
 static constexpr double pi = 3.14159265358979;
@@ -83,6 +85,157 @@ static void runRealtime (AblerouterProcessor& proc, double rate, int block, doub
         if (b % blocksPerSecond == 0)
             perSecond();
     }
+}
+
+// Amplitude of one frequency in a signal (Goertzel).
+static double toneAmp (const std::vector<float>& x, double freq, double rate)
+{
+    const double w = 2.0 * pi * freq / rate;
+    double re = 0.0, im = 0.0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        re += x[i] * std::cos (w * (double) i);
+        im -= x[i] * std::sin (w * (double) i);
+    }
+    return 2.0 * std::sqrt (re * re + im * im) / (double) x.size();
+}
+
+static uint64_t peerUid (AblerouterProcessor& p, const juce::String& name)
+{
+    for (auto& peer : p.getPeers())
+        if (peer.name == name)
+            return peer.uid;
+    return 0;
+}
+
+static bool testTrackRouting()
+{
+    std::printf ("\n[Phase 3] track routing between Ablerouter instances\n");
+    const double rate = 48000.0;
+    const int block = 480;
+    bool ok = true;
+    auto check = [&ok] (bool cond, const char* what) { std::printf ("  %-62s %s\n", what, cond ? "PASS" : "FAIL"); ok &= cond; };
+
+    struct Node
+    {
+        std::unique_ptr<AblerouterProcessor> p;
+        double freq = 0.0, phase = 0.0;
+        std::vector<float> out;   // left channel output collected
+    };
+
+    auto make = [&] (const char* name, double freq)
+    {
+        Node n;
+        n.p = std::make_unique<AblerouterProcessor>();
+        n.p->setPlayConfigDetails (2, 2, rate, block);
+        n.p->setCaptureDeviceId (AblerouterProcessor::captureOff);
+        n.p->prepareToPlay (rate, block);
+        n.p->setCustomName (name);
+        n.freq = freq;
+        return n;
+    };
+
+    std::vector<Node> nodes;
+    nodes.push_back (make ("A", 440.0));
+    nodes.push_back (make ("B", 1000.0));
+    nodes.push_back (make ("C", 0.0));   // C has no input of its own
+    auto& A = nodes[0]; auto& B = nodes[1]; auto& C = nodes[2];
+
+    // A uses its TO list, C uses its FROM list -> both A and B end up in C.
+    A.p->setSendTo (peerUid (*A.p, "C"), true);
+    C.p->setReceiveFrom (peerUid (*C.p, "B"), true);
+
+    std::mt19937 rng (1234);
+    juce::MidiBuffer midi;
+
+    // Runs cycles with the tracks processed in random order (like Live's parallel track processing).
+    auto run = [&] (int cycles, bool collect)
+    {
+        for (auto& n : nodes) n.out.clear();
+        std::vector<size_t> order (nodes.size());
+        std::iota (order.begin(), order.end(), 0);
+
+        for (int c = 0; c < cycles; ++c)
+        {
+            std::shuffle (order.begin(), order.end(), rng);
+            for (auto i : order)
+            {
+                auto& n = nodes[i];
+                juce::AudioBuffer<float> buf (2, block);
+                for (int s = 0; s < block; ++s)
+                {
+                    const float v = n.freq > 0.0 ? 0.1f * (float) std::sin (n.phase) : 0.0f;
+                    n.phase += 2.0 * pi * n.freq / rate;
+                    buf.setSample (0, s, v);
+                    buf.setSample (1, s, v);
+                }
+                n.p->processBlock (buf, midi);
+                if (collect)
+                    for (int s = 0; s < block; ++s) n.out.push_back (buf.getSample (0, s));
+            }
+        }
+    };
+
+    run (20, false);   // settle gain smoothing / resync
+    run (200, true);
+
+    const double c440 = toneAmp (C.out, 440.0, rate), c1000 = toneAmp (C.out, 1000.0, rate);
+    std::printf ("  C: 440 Hz amp %.4f, 1000 Hz amp %.4f (expect 0.1 each); sources=%d\n", c440, c1000, C.p->trkSources.load());
+    check (std::abs (c440 - 0.1) < 0.005 && std::abs (c1000 - 0.1) < 0.005, "C receives A (via A's TO) and B (via C's FROM) at unity");
+
+    // No dropouts: every block of C should carry signal.
+    int silentBlocks = 0;
+    for (size_t b = 0; b + block <= C.out.size(); b += block)
+    {
+        float pk = 0.0f;
+        for (int s = 0; s < block; ++s) pk = std::max (pk, std::abs (C.out[b + (size_t) s]));
+        if (pk < 0.05f) ++silentBlocks;
+    }
+    check (silentBlocks == 0, "no dropouts with random processing order");
+
+    const double a1000 = toneAmp (A.out, 1000.0, rate), a440 = toneAmp (A.out, 440.0, rate);
+    check (a1000 < 1e-4 && std::abs (a440 - 0.1) < 0.005, "A's own output is untouched (sending doesn't change it)");
+
+    check (! A.p->isInFeedbackLoop() && ! C.p->isInFeedbackLoop(), "no loop reported for A->C, B->C");
+    C.p->setSendTo (peerUid (*C.p, "A"), true);
+    check (A.p->isInFeedbackLoop() && C.p->isInFeedbackLoop() && ! B.p->isInFeedbackLoop(), "loop A->C->A detected (B not in it)");
+    C.p->setSendTo (peerUid (*C.p, "A"), false);
+
+    // Levels and on/off.
+    C.p->apvts.getParameter ("trkFromGain")->setValueNotifyingHost (C.p->apvts.getParameter ("trkFromGain")->convertTo0to1 (-6.0f));
+    run (20, false); run (100, true);
+    check (std::abs (toneAmp (C.out, 440.0, rate) - 0.1 * 0.501) < 0.004, "Tracks In Level -6 dB applied");
+    C.p->apvts.getParameter ("trkFromOn")->setValueNotifyingHost (0.0f);
+    run (20, false); run (100, true);
+    check (toneAmp (C.out, 440.0, rate) < 1e-4, "Tracks In On = off mutes received tracks");
+    C.p->apvts.getParameter ("trkFromOn")->setValueNotifyingHost (1.0f);
+    C.p->apvts.getParameter ("trkFromGain")->setValueNotifyingHost (C.p->apvts.getParameter ("trkFromGain")->convertTo0to1 (0.0f));
+
+    // Save C, remove B and C, reload C's state into a new instance: A's TO link must reconnect.
+    juce::MemoryBlock cState;
+    C.p->getStateInformation (cState);
+    nodes.erase (nodes.begin() + 1);   // remove B while A is still running
+    run (20, false);
+    nodes.erase (nodes.begin() + 1);   // remove C
+    run (5, false);
+
+    nodes.push_back (make ("tmp", 0.0));
+    nodes.back().p->setStateInformation (cState.getData(), (int) cState.getSize());
+    run (20, false); run (100, true);
+    auto& C2 = nodes.back();
+    check (C2.p->getNodeName() == "C", "reloaded instance keeps its name");
+    check (std::abs (toneAmp (C2.out, 440.0, rate) - 0.1) < 0.005, "reloaded C reconnects to A's TO link");
+    check (toneAmp (C2.out, 1000.0, rate) < 1e-4 && C2.p->trkSources.load() == 1, "removed B is gone without crashing");
+
+    // A copy of C loaded while C exists must get its own identity.
+    nodes.push_back (make ("tmp2", 0.0));
+    nodes.back().p->setStateInformation (cState.getData(), (int) cState.getSize());
+    std::set<uint64_t> cUids;
+    for (auto& peer : nodes[0].p->getPeers())
+        if (peer.name == "C") cUids.insert (peer.uid);
+    check (cUids.size() == 2, "duplicate (copy-pasted) instance gets a new identity");
+
+    return ok;
 }
 
 // --probe <device name substring> [--tone | --tone-into <output name>] [seconds]
@@ -230,10 +383,20 @@ int main (int argc, char** argv)
     // --snapshot <out.png>: run the processor briefly (tone input, capture default output) and render the editor.
     if (argc >= 3 && std::string (argv[1]) == "--snapshot")
     {
+        AblerouterProcessor vocal, drums, bass;
+        vocal.setCustomName ("1 Vocal");
+        drums.setCustomName ("2 Drums");
+        bass.setCustomName ("3 Bass");
+
         AblerouterProcessor proc;
         proc.setPlayConfigDetails (2, 2, 48000.0, 480);
         proc.prepareToPlay (48000.0, 480);
-        proc.setSendDevice (AblerouterProcessor::sendDefault);
+        proc.setCustomName ("4 Stream Mix");
+        proc.setSendDevice ("default");
+        proc.setCaptureDeviceId (juce::String (LoopbackCapture::defaultInputId()));
+        proc.setReceiveFrom (peerUid (proc, "1 Vocal"), true);
+        drums.setSendTo (peerUid (drums, "4 Stream Mix"), true);
+        proc.setSendTo (peerUid (proc, "3 Bass"), true);
         auto wav = makeToneWav (48000, 1.0, 440.0, 0.05f);
         PlaySoundA (wav.data(), nullptr, SND_MEMORY | SND_ASYNC | SND_LOOP);
 
@@ -361,6 +524,9 @@ int main (int argc, char** argv)
                      dry.rms(), dry.rms() < 1e-5 ? "PASS" : "FAIL");
         allOk &= ok && dry.rms() < 1e-5;
     }
+
+    // ---------------- Phase 3: track routing between instances ----------------
+    allOk &= testTrackRouting();
 
     std::printf ("\n%s\n", allOk ? "ALL PASS" : "SOME FAILED");
     return allOk ? 0 : 1;

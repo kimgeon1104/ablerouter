@@ -16,6 +16,26 @@ private:
     int holdTicks = 0;
 };
 
+// Scrollable multi-select list of other Ablerouter instances.
+class PeerList : public juce::Component
+{
+public:
+    PeerList();
+
+    // isFromList: rows mean "receive from"; otherwise "send to".
+    void setPeers (const std::vector<TrackBus::PeerInfo>& peers, bool isFromList);
+    std::function<void (uint64_t uid, bool on)> onToggle;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    juce::Viewport viewport;
+    juce::Component content;
+    std::vector<std::unique_ptr<juce::ToggleButton>> rows;
+    juce::Label empty;
+};
+
 class AblerouterEditor : public juce::AudioProcessorEditor,
                          private juce::Timer
 {
@@ -29,9 +49,11 @@ public:
 private:
     void timerCallback() override;
     void refreshDevices();
+    void refreshPeers();
     void updateWarning();
     void updateCaptureStatus();
     void updateSendStatus();
+    void updateTrackStatus();
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -47,32 +69,43 @@ private:
 
     AblerouterProcessor& proc;
 
-    // Routing rows
-    juce::Label captureLabel { {}, "CAPTURE   device  ->  this track" };
+    // Device rows
+    juce::Label captureLabel { {}, "CAPTURE   device -> this track" };
     juce::ComboBox captureBox;
     juce::TextButton refreshButton { "Refresh" };
     juce::TextButton captureButton;
     juce::Label captureStatus;
 
-    juce::Label sendLabel { {}, "SEND   this track  ->  device" };
+    juce::Label sendLabel { {}, "SEND   this track -> device" };
     juce::ComboBox sendBox;
     juce::TextButton sendButton;
     juce::Label sendStatus;
 
+    // Track routing
+    juce::Label tracksLabel { {}, "TRACKS   between Ablerouter plugins" };
+    juce::Label nameLabel { {}, "This plugin's name:" };
+    juce::TextEditor nameEditor;
+    juce::Label fromLabel { {}, "FROM   receive these tracks into this one" };
+    juce::Label toLabel { {}, "TO   send this track's input to" };
+    juce::TextButton trkFromButton, trkToButton;
+    PeerList fromList, toList;
+    juce::Label trackStatus;
+
     // Mixer
-    Strip track, captured, send, output, buffer;
+    Strip track, captured, trkFrom, send, trkTo, output, buffer;
 
     juce::Label warning;
 
-    std::unique_ptr<SliderAttachment> trackAtt, captureAtt, sendAtt, bufferAtt;
-    std::unique_ptr<ButtonAttachment> captureOnAtt, sendOnAtt;
+    std::unique_ptr<SliderAttachment> trackAtt, captureAtt, sendAtt, bufferAtt, trkFromAtt, trkToAtt;
+    std::unique_ptr<ButtonAttachment> captureOnAtt, sendOnAtt, trkFromOnAtt, trkToOnAtt;
 
     juce::StringArray captureIds;   // index = combo item id - 1
     juce::StringArray sendValues;   // index = combo item id - 1
 
-    juce::Rectangle<int> captureArea, sendArea, mixerArea;
+    juce::Rectangle<int> captureArea, sendArea, tracksArea, mixerArea;
     int silentTicks = 0;
     int statusTick = 0;
+    uint32_t peerVersion = 0xffffffff;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AblerouterEditor)
 };
