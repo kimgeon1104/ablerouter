@@ -61,7 +61,17 @@ void LoopbackCapture::setStatus (State s, const std::wstring& text)
 
 std::vector<RenderDeviceInfo> LoopbackCapture::listRenderDevices()
 {
-    return wasapi::listRenderDevices();
+    return wasapi::listDevices (false);
+}
+
+std::vector<RenderDeviceInfo> LoopbackCapture::listInputDevices()
+{
+    return wasapi::listDevices (true);
+}
+
+const wchar_t* LoopbackCapture::defaultInputId()
+{
+    return wasapi::defaultInputId;
 }
 
 void LoopbackCapture::threadMain()
@@ -74,6 +84,16 @@ void LoopbackCapture::threadMain()
     {
         restartRequested = false;
         const std::wstring id = getDeviceId();
+
+        if (id == L"off")
+        {
+            // Capture switched off: no device open until the choice changes.
+            sampleRate = 0.0;
+            setStatus (State::Stopped, L"Off");
+            while (running && ! restartRequested)
+                std::this_thread::sleep_for (std::chrono::milliseconds (50));
+            continue;
+        }
 
         std::wstring error;
         if (! runSession (id, error))
@@ -101,8 +121,9 @@ bool LoopbackCapture::runSession (const std::wstring& id, std::wstring& error)
     setStatus (State::Opening, L"Opening device...");
 
     ComPtr<IMMDevice> dev;
-    HRESULT hr = getRenderDevice (id, dev);
-    if (FAILED (hr)) { error = L"Selected output device is not available"; return false; }
+    bool isOutput = true;
+    HRESULT hr = getCaptureSource (id, dev, isOutput);
+    if (FAILED (hr)) { error = L"Selected device is not available"; return false; }
 
     const std::wstring name = friendlyName (dev.Get());
 
@@ -117,9 +138,10 @@ bool LoopbackCapture::runSession (const std::wstring& id, std::wstring& error)
     Format fmt;
     if (! parseFormat (mix.f, fmt)) { error = L"Unsupported device sample format"; return false; }
 
-    // 200 ms shared-mode buffer, loopback of the render endpoint.
-    hr = client->Initialize (AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2000000, 0, mix.f, nullptr);
-    if (FAILED (hr)) { error = hrText (L"Initialize loopback", hr); return false; }
+    // 200 ms shared-mode buffer: loopback for output devices, plain capture for input devices.
+    hr = client->Initialize (AUDCLNT_SHAREMODE_SHARED, isOutput ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0u,
+                             2000000, 0, mix.f, nullptr);
+    if (FAILED (hr)) { error = hrText (isOutput ? L"Initialize loopback" : L"Initialize capture", hr); return false; }
 
     ComPtr<IAudioCaptureClient> cap;
     hr = client->GetService (IID_PPV_ARGS (&cap));
@@ -130,6 +152,8 @@ bool LoopbackCapture::runSession (const std::wstring& id, std::wstring& error)
 
     sampleRate = fmt.rate;
     channels = fmt.channels;
+    sourceIsOutput = isOutput;
+    peak = 0.0f;
     ++generation;
     setStatus (State::Running, name.empty() ? std::wstring (L"(unnamed device)") : name);
 
@@ -159,6 +183,7 @@ bool LoopbackCapture::runSession (const std::wstring& id, std::wstring& error)
             }
             else
             {
+                float packetPeak = 0.0f;
                 for (UINT32 f = 0; f < numFrames; ++f)
                 {
                     const BYTE* frame = data + (size_t) f * (size_t) fmt.frameBytes;
@@ -166,7 +191,11 @@ bool LoopbackCapture::runSession (const std::wstring& id, std::wstring& error)
                     const float b = fmt.channels > 1 ? readSample (frame + fmt.bytesPerSample, fmt.kind) : a;
                     tmp[2 * f]     = a;
                     tmp[2 * f + 1] = b;
+                    packetPeak = std::max (packetPeak, std::max (std::abs (a), std::abs (b)));
                 }
+
+                if (packetPeak > peak.load (std::memory_order_relaxed))
+                    peak.store (packetPeak, std::memory_order_relaxed);
             }
 
             frames.writeInterleavedStereo (tmp.data(), numFrames);

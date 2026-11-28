@@ -102,12 +102,38 @@ HRESULT getRenderDevice (const std::wstring& id, ComPtr<IMMDevice>& out)
                       : en->GetDevice (id.c_str(), &out);
 }
 
-std::vector<RenderDeviceInfo> listRenderDevices()
+HRESULT getCaptureSource (const std::wstring& id, ComPtr<IMMDevice>& out, bool& isOutput)
+{
+    ComPtr<IMMDeviceEnumerator> en;
+    HRESULT hr = CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&en));
+    if (FAILED (hr))
+        return hr;
+
+    if (id.empty())
+        hr = en->GetDefaultAudioEndpoint (eRender, eConsole, &out);
+    else if (id == defaultInputId)
+        hr = en->GetDefaultAudioEndpoint (eCapture, eConsole, &out);
+    else
+        hr = en->GetDevice (id.c_str(), &out);
+
+    if (FAILED (hr))
+        return hr;
+
+    ComPtr<IMMEndpoint> endpoint;
+    EDataFlow flow = eRender;
+    if (SUCCEEDED (out.As (&endpoint)))
+        endpoint->GetDataFlow (&flow);
+
+    isOutput = flow == eRender;
+    return S_OK;
+}
+
+std::vector<RenderDeviceInfo> listDevices (bool inputs)
 {
     std::vector<RenderDeviceInfo> out;
 
     // Run on a fresh thread so we never fight with the host's COM apartment.
-    std::thread t ([&out]
+    std::thread t ([&out, inputs]
     {
         const HRESULT co = CoInitializeEx (nullptr, COINIT_MULTITHREADED);
 
@@ -116,7 +142,7 @@ std::vector<RenderDeviceInfo> listRenderDevices()
             ComPtr<IMMDeviceCollection> coll;
 
             if (SUCCEEDED (CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&en)))
-                && SUCCEEDED (en->EnumAudioEndpoints (eRender, DEVICE_STATE_ACTIVE, &coll)))
+                && SUCCEEDED (en->EnumAudioEndpoints (inputs ? eCapture : eRender, DEVICE_STATE_ACTIVE, &coll)))
             {
                 UINT count = 0;
                 coll->GetCount (&count);

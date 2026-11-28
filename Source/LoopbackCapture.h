@@ -5,7 +5,9 @@
 #include <mutex>
 #include <thread>
 
-// Captures what a Windows render (output) device is playing, using WASAPI loopback.
+// Captures audio from a Windows device:
+//  - output (render) device: what it is playing, via WASAPI loopback
+//  - input (recording) device: what it records, via a normal shared-mode capture stream
 class LoopbackCapture
 {
 public:
@@ -17,11 +19,18 @@ public:
     void start();
     void stop();
 
-    // Empty id = Windows default output device.
+    // "" = Windows default output, defaultInputId() = Windows default input, else any endpoint id.
     void setDevice (const std::wstring& deviceId);
     std::wstring getDeviceId() const;
 
     static std::vector<RenderDeviceInfo> listRenderDevices();
+    static std::vector<RenderDeviceInfo> listInputDevices();
+    static const wchar_t* defaultInputId();
+
+    bool isSourceOutput() const noexcept       { return sourceIsOutput.load(); }
+
+    // Peak of the raw captured signal since the last call (UI meter).
+    float takePeak() noexcept                  { return peak.exchange (0.0f); }
 
     FrameRing& ring() noexcept                 { return frames; }
     double getSampleRate() const noexcept      { return sampleRate.load(); }
@@ -43,6 +52,8 @@ private:
     std::atomic<int> channels { 0 };
     std::atomic<uint32_t> generation { 0 };
     std::atomic<State> state { State::Stopped };
+    std::atomic<bool> sourceIsOutput { true };
+    std::atomic<float> peak { 0.0f };
 
     mutable std::mutex lock;
     std::wstring requestedId;

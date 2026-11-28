@@ -19,16 +19,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout AblerouterProcessor::createL
     auto dbAttr = AudioParameterFloatAttributes().withLabel ("dB")
                     .withStringFromValueFunction ([] (float v, int) { return v <= minDb ? String ("-inf") : String (v, 1); });
 
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "extGain", 1 }, "External Gain",
+    // Names are what Live shows in its device panel (Configure mode) and automation lanes.
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "inGain", 1 }, "Track Level",
                                                        NormalisableRange<float> (minDb, 12.0f, 0.1f, 2.5f), 0.0f, dbAttr));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "inGain", 1 }, "Input Gain",
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "extOn", 1 }, "Capture On", true));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "extGain", 1 }, "Capture Level",
                                                        NormalisableRange<float> (minDb, 12.0f, 0.1f, 2.5f), 0.0f, dbAttr));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "extOn", 1 }, "External On", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "sendOn", 1 }, "Send On", true));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "sendGain", 1 }, "Send Level",
+                                                       NormalisableRange<float> (minDb, 12.0f, 0.1f, 2.5f), 0.0f, dbAttr));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "bufferMs", 1 }, "Buffer",
                                                        NormalisableRange<float> (10.0f, 200.0f, 1.0f), 40.0f,
                                                        AudioParameterFloatAttributes().withLabel ("ms")));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "sendGain", 1 }, "Send Gain",
-                                                       NormalisableRange<float> (minDb, 12.0f, 0.1f, 2.5f), 0.0f, dbAttr));
     return layout;
 }
 
@@ -43,6 +45,7 @@ AblerouterProcessor::AblerouterProcessor()
     extOnParam    = apvts.getRawParameterValue ("extOn");
     bufferMsParam = apvts.getRawParameterValue ("bufferMs");
     sendGainParam = apvts.getRawParameterValue ("sendGain");
+    sendOnParam   = apvts.getRawParameterValue ("sendOn");
 
     apvts.state.setProperty ("deviceId", juce::String(), nullptr);
     apvts.state.setProperty ("sendDevice", juce::String(), nullptr);
@@ -104,19 +107,24 @@ void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const float* inR = numIn > 1 ? buffer.getReadPointer (1) : inL;
 
     // --- Send: track input -> external output device (before our own mixing).
-    sendGainSmoothed.setTargetValue (dbToGain (sendGainParam->load()));
+    // "Send On" fades to silence but keeps the stream running, so toggling never glitches the device.
+    const bool sendOn = sendOnParam->load() >= 0.5f;
+    sendGainSmoothed.setTargetValue (sendOn ? dbToGain (sendGainParam->load()) : 0.0f);
 
     if (render.isAcceptingAudio() && inL != nullptr)
     {
+        float peak = 0.0f;
         for (int i = 0; i < n; ++i)
         {
             const float g = sendGainSmoothed.getNextValue();
             sendL[(size_t) i] = inL[i] * g;
             sendR[(size_t) i] = inR[i] * g;
+            peak = std::max (peak, std::max (std::abs (sendL[(size_t) i]), std::abs (sendR[(size_t) i])));
         }
 
         render.setTargetMs (bufferMsParam->load());
         render.ring().write (sendL.data(), sendR.data(), (size_t) n);
+        updatePeak (meterSend, peak);
     }
     else
     {
@@ -141,6 +149,8 @@ void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     extGainSmoothed.setTargetValue (extOn ? dbToGain (extGainParam->load()) : 0.0f);
     inGainSmoothed.setTargetValue (dbToGain (inGainParam->load()));
 
+    float pTrack = 0.0f, pExt = 0.0f, pOut = 0.0f;
+
     if (numOut >= 2)
     {
         float* outL = buffer.getWritePointer (0);
@@ -150,8 +160,13 @@ void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         {
             const float gi = inGainSmoothed.getNextValue();
             const float ge = extGainSmoothed.getNextValue();
-            outL[i] = outL[i] * gi + extL[(size_t) i] * ge;
-            outR[i] = outR[i] * gi + extR[(size_t) i] * ge;
+            const float tl = outL[i] * gi, tr = outR[i] * gi;
+            const float el = extL[(size_t) i] * ge, er = extR[(size_t) i] * ge;
+            outL[i] = tl + el;
+            outR[i] = tr + er;
+            pTrack = std::max (pTrack, std::max (std::abs (tl), std::abs (tr)));
+            pExt   = std::max (pExt,   std::max (std::abs (el), std::abs (er)));
+            pOut   = std::max (pOut,   std::max (std::abs (outL[i]), std::abs (outR[i])));
         }
     }
     else if (numOut == 1)
@@ -162,9 +177,18 @@ void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         {
             const float gi = inGainSmoothed.getNextValue();
             const float ge = extGainSmoothed.getNextValue();
-            out[i] = out[i] * gi + 0.5f * (extL[(size_t) i] + extR[(size_t) i]) * ge;
+            const float t = out[i] * gi;
+            const float e = 0.5f * (extL[(size_t) i] + extR[(size_t) i]) * ge;
+            out[i] = t + e;
+            pTrack = std::max (pTrack, std::abs (t));
+            pExt   = std::max (pExt, std::abs (e));
+            pOut   = std::max (pOut, std::abs (out[i]));
         }
     }
+
+    updatePeak (meterTrack, pTrack);
+    updatePeak (meterCapture, pExt);
+    updatePeak (meterOut, pOut);
 }
 
 void AblerouterProcessor::setCaptureDeviceId (const juce::String& id)

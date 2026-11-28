@@ -57,10 +57,25 @@ public:
     std::atomic<bool> streaming { false };
     std::atomic<int> underruns { 0 };
 
+    // Peak meters (post-gain), max since the editor last read them.
+    std::atomic<float> meterTrack { 0.0f }, meterCapture { 0.0f }, meterSend { 0.0f }, meterOut { 0.0f };
+    static float takePeak (std::atomic<float>& m) noexcept      { return m.exchange (0.0f); }
+
+    // Capture device value that closes the capture device.
+    static constexpr const char* captureOff = "off";
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
     void applySendDevice();
+
+    static void updatePeak (std::atomic<float>& m, float v) noexcept
+    {
+        if (v > m.load (std::memory_order_relaxed))
+            m.store (v, std::memory_order_relaxed);
+    }
+
+    std::atomic<float>* sendOnParam = nullptr;
 
     LoopbackCapture capture;
     DeviceRender render;

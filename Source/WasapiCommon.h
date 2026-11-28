@@ -39,5 +39,12 @@ namespace wasapi
 
     // Empty id = Windows default output device.
     HRESULT getRenderDevice (const std::wstring& id, ComPtr<IMMDevice>& out);
-    std::vector<RenderDeviceInfo> listRenderDevices();
+
+    // Capture source: "" = default output (loopback), defaultInputId = default input, else any endpoint id.
+    // isOutput tells whether the endpoint is a render device (needs loopback) or a recording device.
+    inline const wchar_t* const defaultInputId = L"default-in";
+    HRESULT getCaptureSource (const std::wstring& id, ComPtr<IMMDevice>& out, bool& isOutput);
+
+    std::vector<RenderDeviceInfo> listDevices (bool inputs);
+    inline std::vector<RenderDeviceInfo> listRenderDevices() { return listDevices (false); }
 }
