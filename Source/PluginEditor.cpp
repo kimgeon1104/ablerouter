@@ -131,17 +131,20 @@ void PeerList::setPeers (const std::vector<TrackBus::PeerInfo>& peers, bool isFr
 
     for (const auto& p : peers)
     {
-        const bool mine   = isFromList ? p.iReceive : p.iSend;
-        const bool theirs = isFromList ? p.peerSendsToMe : p.peerReceivesFromMe;
+        const bool mine    = isFromList ? p.iReceive : p.iSend;
+        const bool theirs  = isFromList ? p.peerSendsToMe : p.peerReceivesFromMe;
+        const bool blocked = isFromList ? p.blockedFromPeer : p.blockedToPeer;
 
         juce::String text = p.name;
-        if (theirs && ! mine)
+        if (blocked)
+            text << "   (blocked: would make a loop)";
+        else if (theirs && ! mine)
             text << (isFromList ? "   (set in its TO list)" : "   (set in its FROM list)");
 
         auto b = std::make_unique<juce::ToggleButton> (text);
         b->setToggleState (mine || theirs, juce::dontSendNotification);
-        b->setColour (juce::ToggleButton::tickColourId, accent4);
-        b->setColour (juce::ToggleButton::textColourId, juce::Colours::white);
+        b->setColour (juce::ToggleButton::tickColourId, blocked ? errCol : accent4);
+        b->setColour (juce::ToggleButton::textColourId, blocked ? errCol : juce::Colours::white);
 
         // A link made on the other plugin is changed there, not here.
         if (theirs && ! mine)
@@ -226,6 +229,11 @@ AblerouterEditor::AblerouterEditor (AblerouterProcessor& p)
     sendOnAtt    = std::make_unique<ButtonAttachment> (proc.apvts, "sendOn", sendButton);
     trkFromOnAtt = std::make_unique<ButtonAttachment> (proc.apvts, "trkFromOn", trkFromButton);
     trkToOnAtt   = std::make_unique<ButtonAttachment> (proc.apvts, "trkToOn", trkToButton);
+
+    // An attachment that finds the button already in the parameter's state changes nothing and
+    // fires no callback, so set every label from the actual state once here.
+    for (auto* b : { &captureButton, &sendButton, &trkFromButton, &trkToButton })
+        b->onStateChange();
 
     for (auto* l : { &captureStatus, &sendStatus, &trackStatus })
     {
@@ -391,22 +399,20 @@ void AblerouterEditor::refreshPeers()
 
 void AblerouterEditor::updateWarning()
 {
-    const auto sendValue = proc.getSendDevice();
-    const auto sendId = sendValue == AblerouterProcessor::sendDefault ? juce::String() : sendValue;
-    const bool sameDevice = sendValue.isNotEmpty() && sendId == proc.getCaptureDeviceId();
+    const int blockedLinks = proc.getBlockedLinkCount();
 
-    if (sameDevice)
+    if (proc.sendUsesCaptureDevice())
     {
-        warning.setColour (juce::Label::textColourId, errCol);
-        warning.setText ("Send and Capture use the same device: what you send is captured back into the track "
-                         "(feedback loop). Pick different devices or switch one of them off.",
+        warning.setColour (juce::Label::textColourId, warnCol);
+        warning.setText ("Send and Capture use the same device: to avoid feedback, Send leaves the captured sound out "
+                         "(it sends TRACK + TRK FROM only).",
                          juce::dontSendNotification);
     }
-    else if (proc.isInFeedbackLoop())
+    else if (blockedLinks > 0)
     {
         warning.setColour (juce::Label::textColourId, errCol);
-        warning.setText ("Track routing loop: this track's audio comes back to it through FROM/TO links "
-                         "(each pass adds ~2 blocks of delay and can build up). Remove one of the links.",
+        warning.setText (juce::String (blockedLinks) + (blockedLinks == 1 ? " track link is" : " track links are")
+                         + " blocked because they would send sound around in a loop (shown in red). Untick one side of the loop.",
                          juce::dontSendNotification);
     }
     else

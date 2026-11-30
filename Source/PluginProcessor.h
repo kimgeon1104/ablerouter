@@ -48,7 +48,8 @@ public:
     std::vector<TrackBus::PeerInfo> getPeers() const;
     void setReceiveFrom (uint64_t peerUid, bool shouldReceive);
     void setSendTo (uint64_t peerUid, bool shouldSend);
-    bool isInFeedbackLoop() const;
+    int getBlockedLinkCount() const;                     // links refused because they'd form a loop
+    bool sendUsesCaptureDevice() const;                  // Send leaves the captured part out then
     int getBusSlot() const noexcept                      { return busSlot; }
 
     // Message-thread API used by the editor.
@@ -85,6 +86,8 @@ public:
 private:
     void applySendDevice();
     void publishNode();                                  // push name/uid/routing to the bus
+    void updateSameDevice();
+    std::atomic<bool> sendIsCaptureDevice { false };
     void receiveTracks (int numSamples);                 // audio thread
     static std::set<uint64_t> parseUids (const juce::String&);
     static juce::String formatUids (const std::set<uint64_t>&);

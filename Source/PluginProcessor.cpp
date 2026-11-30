@@ -125,55 +125,7 @@ void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             v->resize ((size_t) n);
     }
 
-    const float* inL = numIn > 0 ? buffer.getReadPointer (0) : nullptr;
-    const float* inR = numIn > 1 ? buffer.getReadPointer (1) : inL;
-
-    // --- Tracks TO: publish this track's input for other Ablerouter instances.
-    // Always written (silence when off) so receivers stay in sync.
-    if (busSlot >= 0)
-    {
-        const bool toOn = trkToOnParam->load() >= 0.5f;
-        trkToGainSmoothed.setTargetValue (toOn ? dbToGain (trkToGainParam->load()) : 0.0f);
-
-        float peak = 0.0f;
-        for (int i = 0; i < n; ++i)
-        {
-            const float g = trkToGainSmoothed.getNextValue();
-            pubL[(size_t) i] = inL != nullptr ? inL[i] * g : 0.0f;
-            pubR[(size_t) i] = inR != nullptr ? inR[i] * g : 0.0f;
-            peak = std::max (peak, std::max (std::abs (pubL[(size_t) i]), std::abs (pubR[(size_t) i])));
-        }
-
-        TrackBus::instance().slot (busSlot).ring->write (pubL.data(), pubR.data(), (size_t) n);
-        updatePeak (meterTrkTo, peak);
-    }
-
-    // --- Send: track input -> external output device (before our own mixing).
-    // "Send On" fades to silence but keeps the stream running, so toggling never glitches the device.
-    const bool sendOn = sendOnParam->load() >= 0.5f;
-    sendGainSmoothed.setTargetValue (sendOn ? dbToGain (sendGainParam->load()) : 0.0f);
-
-    if (render.isAcceptingAudio() && inL != nullptr)
-    {
-        float peak = 0.0f;
-        for (int i = 0; i < n; ++i)
-        {
-            const float g = sendGainSmoothed.getNextValue();
-            sendL[(size_t) i] = inL[i] * g;
-            sendR[(size_t) i] = inR[i] * g;
-            peak = std::max (peak, std::max (std::abs (sendL[(size_t) i]), std::abs (sendR[(size_t) i])));
-        }
-
-        render.setTargetMs (bufferMsParam->load());
-        render.ring().write (sendL.data(), sendR.data(), (size_t) n);
-        updatePeak (meterSend, peak);
-    }
-    else
-    {
-        sendGainSmoothed.skip (n);
-    }
-
-    // --- Capture: external output device -> mixed into the track.
+    // --- Capture: external device -> mixed into the track.
     const double srcRate = capture.getSampleRate();
     if (capture.getGeneration() != lastGeneration)
     {
@@ -196,55 +148,89 @@ void AblerouterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const bool fromOn = trkFromOnParam->load() >= 0.5f;
     trkFromGainSmoothed.setTargetValue (fromOn ? dbToGain (trkFromGainParam->load()) : 0.0f);
 
+    // --- Mix: TRACK + CAPTURE + TRK FROM -> this track's output.
+    // The scaled capture part is kept in extL/extR so Send can leave it out (see below).
     float pTrack = 0.0f, pExt = 0.0f, pFrom = 0.0f, pOut = 0.0f;
+    const bool stereo = numOut >= 2;
+    float* outL = numOut > 0 ? buffer.getWritePointer (0) : nullptr;
+    float* outR = stereo ? buffer.getWritePointer (1) : outL;
 
-    if (numOut >= 2)
+    for (int i = 0; outL != nullptr && i < n; ++i)
     {
-        float* outL = buffer.getWritePointer (0);
-        float* outR = buffer.getWritePointer (1);
+        const auto k = (size_t) i;
+        const float gi = inGainSmoothed.getNextValue();
+        const float ge = extGainSmoothed.getNextValue();
+        const float gf = trkFromGainSmoothed.getNextValue();
 
-        for (int i = 0; i < n; ++i)
-        {
-            const auto k = (size_t) i;
-            const float gi = inGainSmoothed.getNextValue();
-            const float ge = extGainSmoothed.getNextValue();
-            const float gf = trkFromGainSmoothed.getNextValue();
-            const float tl = outL[i] * gi, tr = outR[i] * gi;
-            const float el = extL[k] * ge, er = extR[k] * ge;
-            const float fl = trkL[k] * gf, fr = trkR[k] * gf;
-            outL[i] = tl + el + fl;
-            outR[i] = tr + er + fr;
-            pTrack = std::max (pTrack, std::max (std::abs (tl), std::abs (tr)));
-            pExt   = std::max (pExt,   std::max (std::abs (el), std::abs (er)));
-            pFrom  = std::max (pFrom,  std::max (std::abs (fl), std::abs (fr)));
-            pOut   = std::max (pOut,   std::max (std::abs (outL[i]), std::abs (outR[i])));
-        }
-    }
-    else if (numOut == 1)
-    {
-        float* out = buffer.getWritePointer (0);
+        float tl = outL[i] * gi, tr = stereo ? outR[i] * gi : tl;
+        float el = extL[k] * ge, er = extR[k] * ge;
+        float fl = trkL[k] * gf, fr = trkR[k] * gf;
+        if (! stereo) { el = er = 0.5f * (el + er); fl = fr = 0.5f * (fl + fr); }
 
-        for (int i = 0; i < n; ++i)
-        {
-            const auto k = (size_t) i;
-            const float gi = inGainSmoothed.getNextValue();
-            const float ge = extGainSmoothed.getNextValue();
-            const float gf = trkFromGainSmoothed.getNextValue();
-            const float t = out[i] * gi;
-            const float e = 0.5f * (extL[k] + extR[k]) * ge;
-            const float f = 0.5f * (trkL[k] + trkR[k]) * gf;
-            out[i] = t + e + f;
-            pTrack = std::max (pTrack, std::abs (t));
-            pExt   = std::max (pExt, std::abs (e));
-            pFrom  = std::max (pFrom, std::abs (f));
-            pOut   = std::max (pOut, std::abs (out[i]));
-        }
+        outL[i] = tl + el + fl;
+        if (stereo) outR[i] = tr + er + fr;
+        extL[k] = el; extR[k] = er;
+
+        pTrack = std::max (pTrack, std::max (std::abs (tl), std::abs (tr)));
+        pExt   = std::max (pExt,   std::max (std::abs (el), std::abs (er)));
+        pFrom  = std::max (pFrom,  std::max (std::abs (fl), std::abs (fr)));
+        pOut   = std::max (pOut,   std::max (std::abs (outL[i]), std::abs (outR[i])));
     }
 
     updatePeak (meterTrack, pTrack);
     updatePeak (meterCapture, pExt);
     updatePeak (meterTrkFrom, pFrom);
     updatePeak (meterOut, pOut);
+
+    // --- Send: the mixed output -> external output device.
+    // "Send On" fades to silence but keeps the stream running, so toggling never glitches the device.
+    // When Send and Capture use the same device, the captured part is left out of what we send:
+    // otherwise it would be captured again, sent again, and build up endlessly.
+    const bool sendOn = sendOnParam->load() >= 0.5f;
+    sendGainSmoothed.setTargetValue (sendOn ? dbToGain (sendGainParam->load()) : 0.0f);
+    const bool dropCapture = sendIsCaptureDevice.load (std::memory_order_relaxed);
+
+    if (render.isAcceptingAudio() && outL != nullptr)
+    {
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto k = (size_t) i;
+            const float g = sendGainSmoothed.getNextValue();
+            sendL[k] = (outL[i] - (dropCapture ? extL[k] : 0.0f)) * g;
+            sendR[k] = (outR[i] - (dropCapture ? extR[k] : 0.0f)) * g;
+            peak = std::max (peak, std::max (std::abs (sendL[k]), std::abs (sendR[k])));
+        }
+
+        render.setTargetMs (bufferMsParam->load());
+        render.ring().write (sendL.data(), sendR.data(), (size_t) n);
+        updatePeak (meterSend, peak);
+    }
+    else
+    {
+        sendGainSmoothed.skip (n);
+    }
+
+    // --- Tracks TO: the mixed output -> other Ablerouter instances.
+    // Always written (silence when off) so receivers stay in sync. Loops are refused by the bus.
+    if (busSlot >= 0)
+    {
+        const bool toOn = trkToOnParam->load() >= 0.5f;
+        trkToGainSmoothed.setTargetValue (toOn ? dbToGain (trkToGainParam->load()) : 0.0f);
+
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto k = (size_t) i;
+            const float g = trkToGainSmoothed.getNextValue();
+            pubL[k] = outL != nullptr ? outL[i] * g : 0.0f;
+            pubR[k] = outR != nullptr ? outR[i] * g : 0.0f;
+            peak = std::max (peak, std::max (std::abs (pubL[k]), std::abs (pubR[k])));
+        }
+
+        TrackBus::instance().slot (busSlot).ring->write (pubL.data(), pubR.data(), (size_t) n);
+        updatePeak (meterTrkTo, peak);
+    }
 }
 
 void AblerouterProcessor::receiveTracks (int n)
@@ -321,6 +307,22 @@ void AblerouterProcessor::setCaptureDeviceId (const juce::String& id)
 {
     apvts.state.setProperty ("deviceId", id, nullptr);
     capture.setDevice (id.toWideCharPointer());
+    updateSameDevice();
+}
+
+bool AblerouterProcessor::sendUsesCaptureDevice() const
+{
+    const auto sendValue = getSendDevice();
+    const auto cap = getCaptureDeviceId();
+    if (sendValue.isEmpty() || cap == captureOff)
+        return false;
+    const auto sendId = sendValue == sendDefault ? juce::String() : sendValue;
+    return sendId == cap;
+}
+
+void AblerouterProcessor::updateSameDevice()
+{
+    sendIsCaptureDevice = sendUsesCaptureDevice();
 }
 
 juce::String AblerouterProcessor::getCaptureDeviceId() const
@@ -345,6 +347,7 @@ void AblerouterProcessor::applySendDevice()
     const bool enabled = value.isNotEmpty();
     const juce::String id = value == sendDefault ? juce::String() : value;
     render.setTarget (enabled, id.toWideCharPointer());
+    updateSameDevice();
 }
 
 void AblerouterProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -458,9 +461,12 @@ void AblerouterProcessor::setSendTo (uint64_t peerUid, bool shouldSend)
     publishNode();
 }
 
-bool AblerouterProcessor::isInFeedbackLoop() const
+int AblerouterProcessor::getBlockedLinkCount() const
 {
-    return TrackBus::instance().isInCycle (busSlot);
+    int count = 0;
+    for (const auto& p : getPeers())
+        count += (p.blockedFromPeer ? 1 : 0) + (p.blockedToPeer ? 1 : 0);
+    return count;
 }
 
 std::set<uint64_t> AblerouterProcessor::parseUids (const juce::String& text)

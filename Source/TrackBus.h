@@ -4,6 +4,7 @@
 #include "AudioCommon.h"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -15,7 +16,9 @@
 // the slots routed to it. Slots and rings are never freed while the plugin is loaded, so audio threads
 // can read any slot without locks; routing is published to them as a 128-bit source mask per slot.
 //
-// An edge S -> R exists if R lists S in its FROM set, or S lists R in its TO set.
+// An edge S -> R is asked for if R lists S in its FROM set, or S lists R in its TO set.
+// Every instance sends its mixed output (which includes what it receives), so a loop would feed
+// sound back endlessly: an asked-for edge that would close a loop is refused and reported as blocked.
 class TrackBus
 {
 public:
@@ -43,6 +46,8 @@ public:
         bool peerSendsToMe = false;     // its TO set has me
         bool iSend = false;             // my TO set has it
         bool peerReceivesFromMe = false;// its FROM set has me
+        bool blockedFromPeer = false;   // peer -> me was asked for but refused (would form a loop)
+        bool blockedToPeer = false;     // me -> peer was asked for but refused (would form a loop)
     };
 
     static TrackBus& instance();
@@ -54,7 +59,6 @@ public:
                  const std::set<uint64_t>& from, const std::set<uint64_t>& to);
     bool isUidUsedByOther (uint64_t uid, int exceptSlot) const;
     std::vector<PeerInfo> listPeers (int slot) const;
-    bool isInCycle (int slot) const;                    // feedback loop through this node?
     uint32_t getVersion() const noexcept                { return version.load(); }
 
     // Audio thread.
@@ -62,10 +66,20 @@ public:
 
 private:
     TrackBus() = default;
+    using Mask = std::array<uint64_t, 2>;
+
     void recomputeLocked();
-    bool edgeLocked (int s, int r) const;
+    bool askedLocked (int s, int r) const;
+    bool reachesLocked (int from, int to) const;         // along accepted edges
 
     std::array<Slot, maxNodes> slots;
+    std::array<Mask, maxNodes> accepted {};              // accepted[s] = receivers of s
+    std::array<Mask, maxNodes> blocked {};               // blocked[s]  = refused receivers of s
+
+    // When each asked-for link (source uid, receiver uid) was first seen: older links are accepted
+    // first, so a new link that would close a loop is the one refused, never an existing one.
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> linkAge;
+    uint64_t nextLinkAge = 0;
     mutable std::mutex lock;
     std::atomic<uint32_t> version { 0 };
 };

@@ -11,6 +11,8 @@
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "winmm.lib")
 
 #include "PluginProcessor.h"
@@ -136,6 +138,7 @@ static bool testTrackRouting()
     };
 
     std::vector<Node> nodes;
+    nodes.reserve (8);   // A/B/C below are references into this vector: it must never reallocate
     nodes.push_back (make ("A", 440.0));
     nodes.push_back (make ("B", 1000.0));
     nodes.push_back (make ("C", 0.0));   // C has no input of its own
@@ -196,10 +199,28 @@ static bool testTrackRouting()
     const double a1000 = toneAmp (A.out, 1000.0, rate), a440 = toneAmp (A.out, 440.0, rate);
     check (a1000 < 1e-4 && std::abs (a440 - 0.1) < 0.005, "A's own output is untouched (sending doesn't change it)");
 
-    check (! A.p->isInFeedbackLoop() && ! C.p->isInFeedbackLoop(), "no loop reported for A->C, B->C");
+    // TO sends the mixed output, so routing chains: D takes C, and C already holds A + B.
+    nodes.push_back (make ("D", 0.0));
+    nodes.back().p->setReceiveFrom (peerUid (*nodes.back().p, "C"), true);
+    run (20, false); run (200, true);
+    {
+        auto& D = nodes.back();
+        const double d440 = toneAmp (D.out, 440.0, rate), d1000 = toneAmp (D.out, 1000.0, rate);
+        std::printf ("  D (from C): 440 Hz amp %.4f, 1000 Hz amp %.4f\n", d440, d1000);
+        check (std::abs (d440 - 0.1) < 0.005 && std::abs (d1000 - 0.1) < 0.005, "chain: D receives C's full mix (A + B through C)");
+    }
+    nodes.pop_back();
+    run (5, false);
+
+    // Loops are refused: C -> A would close A -> C -> A.
+    check (A.p->getBlockedLinkCount() == 0 && C.p->getBlockedLinkCount() == 0, "no blocked links for A->C, B->C");
     C.p->setSendTo (peerUid (*C.p, "A"), true);
-    check (A.p->isInFeedbackLoop() && C.p->isInFeedbackLoop() && ! B.p->isInFeedbackLoop(), "loop A->C->A detected (B not in it)");
+    run (20, false); run (100, true);
+    check (C.p->getBlockedLinkCount() == 1 && A.p->getBlockedLinkCount() == 1, "C->A is blocked (would loop) and both sides show it");
+    check (A.p->trkSources.load() == 0 && toneAmp (A.out, 1000.0, rate) < 1e-4, "blocked link carries no audio (A gets nothing back)");
     C.p->setSendTo (peerUid (*C.p, "A"), false);
+    run (5, false);
+    check (C.p->getBlockedLinkCount() == 0, "unticking the blocked link clears it");
 
     // Levels and on/off.
     C.p->apvts.getParameter ("trkFromGain")->setValueNotifyingHost (C.p->apvts.getParameter ("trkFromGain")->convertTo0to1 (-6.0f));
@@ -374,13 +395,14 @@ static int probe (const std::wstring& match, bool playTone, const std::wstring& 
 
 int main (int argc, char** argv)
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0);   // keep output even if a test crashes
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     std::printf ("Render devices:\n");
     for (auto& d : LoopbackCapture::listRenderDevices())
         std::wprintf (L"  - %s\n", d.name.c_str());
 
-    // --snapshot <out.png>: run the processor briefly (tone input, capture default output) and render the editor.
+    // --snapshot <out.png>: run the processor briefly (tone input, no devices opened) and render the editor.
     if (argc >= 3 && std::string (argv[1]) == "--snapshot")
     {
         AblerouterProcessor vocal, drums, bass;
@@ -390,15 +412,14 @@ int main (int argc, char** argv)
 
         AblerouterProcessor proc;
         proc.setPlayConfigDetails (2, 2, 48000.0, 480);
+        proc.setCaptureDeviceId (AblerouterProcessor::captureOff);   // never touch real devices here
         proc.prepareToPlay (48000.0, 480);
         proc.setCustomName ("4 Stream Mix");
-        proc.setSendDevice ("default");
-        proc.setCaptureDeviceId (juce::String (LoopbackCapture::defaultInputId()));
+        proc.apvts.getParameter ("sendOn")->setValueNotifyingHost (0.0f);   // shows the OFF label
         proc.setReceiveFrom (peerUid (proc, "1 Vocal"), true);
         drums.setSendTo (peerUid (drums, "4 Stream Mix"), true);
         proc.setSendTo (peerUid (proc, "3 Bass"), true);
-        auto wav = makeToneWav (48000, 1.0, 440.0, 0.05f);
-        PlaySoundA (wav.data(), nullptr, SND_MEMORY | SND_ASYNC | SND_LOOP);
+        bass.setSendTo (peerUid (bass, "4 Stream Mix"), true);   // would loop with the link above -> blocked
 
         std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
         ed->setVisible (true);
@@ -416,7 +437,6 @@ int main (int argc, char** argv)
             proc.processBlock (buf, midi);
             juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
         }
-        PlaySoundA (nullptr, nullptr, 0);
 
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
@@ -425,6 +445,157 @@ int main (int argc, char** argv)
         juce::PNGImageFormat().writeImageToStream (img, os);
         std::printf ("snapshot written: %s\n", out.getFullPathName().toRawUTF8());
         ed.reset();
+        return 0;
+    }
+
+    // --bench-plugin <path.vst3> [block]: load any VST3, run it in real time for 10 s with noise on every
+    // input bus, and report memory added by loading it plus CPU (cycle-accurate, incl. its own threads).
+    if (argc >= 3 && std::string (argv[1]) == "--bench-plugin")
+    {
+        const double rate = 48000.0;
+        const int block = argc >= 4 ? juce::jlimit (16, 4096, std::atoi (argv[3])) : 96;
+        const juce::String path (argv[2]);
+
+        auto privateMB = []
+        {
+            PROCESS_MEMORY_COUNTERS_EX pmc {};
+            GetProcessMemoryInfo (GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*) &pmc, sizeof (pmc));
+            return (double) pmc.PrivateUsage / (1024.0 * 1024.0);
+        };
+        DWORD mhz = 0, mhzSize = sizeof (mhz);
+        RegGetValueW (HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"~MHz",
+                      RRF_RT_REG_DWORD, nullptr, &mhz, &mhzSize);
+        auto coreSeconds = [mhz] { ULONG64 c = 0; QueryProcessCycleTime (GetCurrentProcess(), &c); return (double) c / (mhz * 1e6); };
+
+        juce::AudioPluginFormatManager fm;
+        fm.addDefaultFormats();
+        juce::OwnedArray<juce::PluginDescription> descs;
+        for (auto* f : fm.getFormats())
+            if (f->getName() == "VST3")
+                f->findAllTypesForFile (descs, path);
+        if (descs.isEmpty()) { std::printf ("could not read %s\n", path.toRawUTF8()); return 1; }
+
+        const double mem0 = privateMB();
+        juce::String err;
+        auto plugin = fm.createPluginInstance (*descs[0], rate, block, err);
+        if (plugin == nullptr) { std::printf ("load failed: %s\n", err.toRawUTF8()); return 1; }
+
+        plugin->enableAllBuses();
+        plugin->setRateAndBufferSizeDetails (rate, block);
+        plugin->prepareToPlay (rate, block);
+        std::this_thread::sleep_for (std::chrono::seconds (1));
+        const double mem1 = privateMB();
+
+        const int chans = std::max (plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels());
+        juce::AudioBuffer<float> buf (std::max (chans, 1), block);
+        juce::MidiBuffer midi;
+        juce::Random rnd (42);
+
+        const double seconds = 10.0;
+        const int cycles = (int) (seconds * rate / block);
+        double inProcess = 0.0, worst = 0.0;
+        const double cpu0 = coreSeconds();
+        auto next = std::chrono::steady_clock::now();
+
+        for (int c = 0; c < cycles; ++c)
+        {
+            next += std::chrono::microseconds ((long long) (1e6 * block / rate));
+            std::this_thread::sleep_until (next);
+            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                for (int s = 0; s < block; ++s)
+                    buf.setSample (ch, s, 0.1f * (rnd.nextFloat() * 2.0f - 1.0f));
+            const auto t0 = std::chrono::steady_clock::now();
+            plugin->processBlock (buf, midi);
+            const double dt = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+            inProcess += dt;
+            worst = std::max (worst, dt);
+        }
+
+        const double cpu = coreSeconds() - cpu0;
+        std::printf ("%s  (%d in / %d out ch, block %d = %.2f ms)\n", descs[0]->name.toRawUTF8(),
+                     plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels(), block, 1000.0 * block / rate);
+        std::printf ("  memory added by loading: %.1f MB\n", mem1 - mem0);
+        std::printf ("  audio work: avg %.1f us, worst %.1f us per block = %.1f%% avg / %.0f%% worst of the block budget\n",
+                     inProcess / cycles * 1e6, worst * 1e6, inProcess / seconds * 100.0, worst / (block / rate) * 100.0);
+        std::printf ("  whole process (cycle-accurate, incl. plugin threads): %.1f%% of one core\n", cpu / seconds * 100.0);
+
+        plugin->releaseResources();
+        plugin.reset();
+        return 0;
+    }
+
+    // --cpu <instances> <mode> [block]: real-time run, reports process CPU and time spent in processBlock.
+    //   mode: idle (capture off, send off) | capture (default output loopback) | full (capture + send + tracks)
+    if (argc >= 4 && std::string (argv[1]) == "--cpu")
+    {
+        const int count = juce::jlimit (0, 100, std::atoi (argv[2]));   // 0 = harness baseline
+        const std::string mode = argv[3];
+        const double rate = 48000.0;
+        const int block = argc >= 5 ? juce::jlimit (16, 4096, std::atoi (argv[4])) : 480;
+
+        std::vector<std::unique_ptr<AblerouterProcessor>> procs;
+        for (int i = 0; i < count; ++i)
+        {
+            auto p = std::make_unique<AblerouterProcessor>();
+            p->setPlayConfigDetails (2, 2, rate, block);
+            p->setCustomName ("T" + juce::String (i));
+            p->setCaptureDeviceId (mode == "idle" ? juce::String (AblerouterProcessor::captureOff) : juce::String());
+            p->prepareToPlay (rate, block);
+            procs.push_back (std::move (p));
+        }
+
+        if (mode == "full")
+            for (int i = 0; i < count; ++i)
+            {
+                procs[(size_t) i]->setSendDevice ("default");
+                procs[(size_t) i]->setSendTo (peerUid (*procs[(size_t) i], "T" + juce::String ((i + 1) % count)), true);
+            }
+
+        // Cycle-accurate process CPU (tick-based GetProcessTimes misses short audio-style wakeups),
+        // expressed as core-seconds at the CPU's base clock.
+        DWORD mhz = 0, mhzSize = sizeof (mhz);
+        RegGetValueW (HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"~MHz",
+                      RRF_RT_REG_DWORD, nullptr, &mhz, &mhzSize);
+        auto cpuSeconds = [mhz]
+        {
+            ULONG64 cyc = 0;
+            QueryProcessCycleTime (GetCurrentProcess(), &cyc);
+            return mhz > 0 ? (double) cyc / ((double) mhz * 1e6) : -1.0;
+        };
+
+        juce::AudioBuffer<float> buf (2, block), source (2, block);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int s = 0; s < block; ++s)
+                source.setSample (ch, s, 0.1f * (float) std::sin (0.05 * s));
+        juce::MidiBuffer midi;
+        std::this_thread::sleep_for (std::chrono::seconds (1));
+
+        const double seconds = 10.0;
+        const double cpu0 = cpuSeconds();
+        double inProcess = 0.0;
+        auto next = std::chrono::steady_clock::now();
+        const int cycles = (int) (seconds * rate / block);
+
+        for (int c = 0; c < cycles; ++c)
+        {
+            next += std::chrono::microseconds ((long long) (1e6 * block / rate));
+            std::this_thread::sleep_until (next);
+            for (auto& p : procs)
+            {
+                buf.makeCopyOf (source, true);
+                const auto t0 = std::chrono::steady_clock::now();
+                p->processBlock (buf, midi);
+                inProcess += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+            }
+        }
+
+        const double cpu = cpuSeconds() - cpu0;
+        std::printf ("instances=%d mode=%s\n", count, mode.c_str());
+        std::printf ("  whole process incl. device threads (cycle-accurate): %.2f%% of one core at %lu MHz\n",
+                     cpu / seconds * 100.0, mhz);
+        if (count > 0)
+            std::printf ("  block %d (%.2f ms): %.1f us per block for all instances = %.2f%% of the block budget\n",
+                         block, 1000.0 * block / rate, inProcess / cycles * 1e6, inProcess / seconds * 100.0);
         return 0;
     }
 
@@ -446,7 +617,16 @@ int main (int argc, char** argv)
     const int block = 441;
     bool allOk = true;
 
+    // Device phases play quiet test tones on real devices (anything listening there - a call, a stream -
+    // would hear them), so they only run when asked: --devices "<output device name part>".
+    const bool runDevices = argc >= 3 && std::string (argv[1]) == "--devices";
+    const std::wstring devMatch = runDevices ? std::wstring (juce::String (argv[2]).toWideCharPointer()) : std::wstring();
+    if (! runDevices)
+        std::printf ("\n(device phases 1, 2, 4 skipped: they play test tones. Run with --devices \"<output device>\" "
+                     "on a device nothing is listening to, set as the Windows default output.)\n");
+
     // ---------------- Phase 1: capture ----------------
+    if (runDevices)
     {
         std::printf ("\n[Phase 1] capture default output -> track\n");
         AblerouterProcessor proc;
@@ -472,10 +652,10 @@ int main (int argc, char** argv)
         allOk &= ok;
     }
 
-    std::this_thread::sleep_for (std::chrono::milliseconds (500));
-
     // ---------------- Phase 2: send ----------------
+    if (runDevices)
     {
+        std::this_thread::sleep_for (std::chrono::milliseconds (500));
         std::printf ("\n[Phase 2] track input -> send to default output\n");
         AblerouterProcessor proc;
         proc.setPlayConfigDetails (2, 2, rate, block);
@@ -527,6 +707,68 @@ int main (int argc, char** argv)
 
     // ---------------- Phase 3: track routing between instances ----------------
     allOk &= testTrackRouting();
+
+    // ---------------- Phase 4: Send carries the full mix ----------------
+    if (runDevices)
+    {
+        std::printf ("\n[Phase 4] Send carries the mix (TRK FROM included) to a real device\n");
+        std::wstring cableId;
+        for (auto& d : LoopbackCapture::listRenderDevices())
+            if (d.name.find (devMatch) != std::wstring::npos) { cableId = d.id; break; }
+
+        if (cableId.empty())
+        {
+            std::printf ("  no output device matches the --devices name - skipped\n");
+        }
+        else
+        {
+            const double sr = 48000.0;
+            const int blk = 480;
+            AblerouterProcessor src, mix;
+            for (auto* p : { &src, &mix })
+            {
+                p->setPlayConfigDetails (2, 2, sr, blk);
+                p->setCaptureDeviceId (AblerouterProcessor::captureOff);
+                p->prepareToPlay (sr, blk);
+            }
+            src.setCustomName ("P4 source");
+            mix.setCustomName ("P4 mix");
+            mix.setReceiveFrom (peerUid (mix, "P4 source"), true);
+            mix.setSendDevice (juce::String (cableId.c_str()));
+
+            LoopbackCapture monitor;
+            monitor.setDevice (cableId);
+            monitor.start();
+
+            juce::AudioBuffer<float> a (2, blk), b (2, blk);
+            juce::MidiBuffer midi;
+            double ph = 0.0;
+            auto next = std::chrono::steady_clock::now();
+            uint64_t monStart = 0;
+
+            for (int c = 0; c < 500; ++c)   // 5 s
+            {
+                next += std::chrono::milliseconds (10);
+                std::this_thread::sleep_until (next);
+                for (int s = 0; s < blk; ++s, ph += 2.0 * pi * 660.0 / sr)
+                    a.setSample (0, s, 0.1f * (float) std::sin (ph)), a.setSample (1, s, 0.1f * (float) std::sin (ph));
+                b.clear();   // the mix track has no input of its own
+                src.processBlock (a, midi);
+                mix.processBlock (b, midi);
+                if (c == 200) monStart = monitor.ring().getWritten();
+            }
+
+            const uint64_t monEnd = monitor.ring().getWritten();
+            std::vector<float> heard;
+            for (uint64_t i = monStart; i < monEnd; ++i) heard.push_back (monitor.ring().l (i));
+            monitor.stop();
+
+            const double amp = heard.empty() ? 0.0 : toneAmp (heard, 660.0, monitor.getSampleRate() > 0 ? monitor.getSampleRate() : 48000.0);
+            const bool ok = amp > 0.08;
+            std::printf ("  660 Hz received via TRK FROM, heard on the Send device: amp %.4f (expect ~0.1) -> %s\n", amp, ok ? "PASS" : "FAIL");
+            allOk &= ok;
+        }
+    }
 
     std::printf ("\n%s\n", allOk ? "ALL PASS" : "SOME FAILED");
     return allOk ? 0 : 1;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Ablerouter VERSION 0.4.0)
+project(Ablerouter VERSION 0.5.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,7 +56,8 @@ juce_add_console_app(AblerouterTest PRODUCT_NAME "AblerouterTest")
 target_sources(AblerouterTest PRIVATE Tests/TestMain.cpp ${LBM_SOURCES})
 target_include_directories(AblerouterTest PRIVATE Source)
 target_compile_definitions(AblerouterTest PRIVATE
-    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_PLUGINHOST_VST3=1)   # --bench-plugin loads other VST3s to compare their cost
 target_link_libraries(AblerouterTest PRIVATE
     juce::juce_audio_utils ole32 avrt
     juce::juce_recommended_config_flags)

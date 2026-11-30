@@ -76,7 +76,7 @@ private:
     juce::TextButton captureButton;
     juce::Label captureStatus;
 
-    juce::Label sendLabel { {}, "SEND   this track -> device" };
+    juce::Label sendLabel { {}, "SEND   this track's mix -> device" };
     juce::ComboBox sendBox;
     juce::TextButton sendButton;
     juce::Label sendStatus;
@@ -86,7 +86,7 @@ private:
     juce::Label nameLabel { {}, "This plugin's name:" };
     juce::TextEditor nameEditor;
     juce::Label fromLabel { {}, "FROM   receive these tracks into this one" };
-    juce::Label toLabel { {}, "TO   send this track's input to" };
+    juce::Label toLabel { {}, "TO   send this track's mix to" };
     juce::TextButton trkFromButton, trkToButton;
     PeerList fromList, toList;
     juce::Label trackStatus;

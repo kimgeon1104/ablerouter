@@ -75,7 +75,7 @@ bool TrackBus::isUidUsedByOther (uint64_t uid, int exceptSlot) const
     return false;
 }
 
-bool TrackBus::edgeLocked (int s, int r) const
+bool TrackBus::askedLocked (int s, int r) const
 {
     if (s == r)
         return false;
@@ -86,16 +86,79 @@ bool TrackBus::edgeLocked (int s, int r) const
     return R.from.count (S.uid) > 0 || S.to.count (R.uid) > 0;
 }
 
+namespace
+{
+    bool hasBit (const std::array<uint64_t, 2>& m, int i)   { return (m[(size_t) (i / 64)] >> (i % 64)) & 1u; }
+    void setBit (std::array<uint64_t, 2>& m, int i)         { m[(size_t) (i / 64)] |= (uint64_t) 1 << (i % 64); }
+}
+
+bool TrackBus::reachesLocked (int from, int to) const
+{
+    if (from == to)
+        return true;
+
+    std::array<bool, maxNodes> seen {};
+    std::vector<int> stack { from };
+    seen[(size_t) from] = true;
+
+    while (! stack.empty())
+    {
+        const int s = stack.back();
+        stack.pop_back();
+
+        for (int r = 0; r < maxNodes; ++r)
+        {
+            if (! hasBit (accepted[(size_t) s], r) || seen[(size_t) r])
+                continue;
+            if (r == to)
+                return true;
+            seen[(size_t) r] = true;
+            stack.push_back (r);
+        }
+    }
+
+    return false;
+}
+
 void TrackBus::recomputeLocked()
 {
+    accepted = {};
+    blocked = {};
+
+    // Gather asked-for edges with their age (first time seen); forget links nobody asks for any more.
+    struct Edge { uint64_t age; int s, r; };
+    std::vector<Edge> edges;
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> stillAsked;
+
+    for (int s = 0; s < maxNodes; ++s)
+        for (int r = 0; r < maxNodes; ++r)
+            if (askedLocked (s, r))
+            {
+                const auto key = std::make_pair (slots[(size_t) s].uid, slots[(size_t) r].uid);
+                auto it = linkAge.find (key);
+                const uint64_t age = it != linkAge.end() ? it->second : nextLinkAge++;
+                stillAsked[key] = age;
+                edges.push_back ({ age, s, r });
+            }
+
+    linkAge = std::move (stillAsked);
+    std::sort (edges.begin(), edges.end(), [] (const Edge& a, const Edge& b) { return a.age < b.age; });
+
+    // Accept oldest first; refuse any edge that would close a loop (r already reaches s).
+    for (const auto& e : edges)
+    {
+        if (reachesLocked (e.r, e.s))
+            setBit (blocked[(size_t) e.s], e.r);
+        else
+            setBit (accepted[(size_t) e.s], e.r);
+    }
+
     for (int r = 0; r < maxNodes; ++r)
     {
-        uint64_t m[2] = { 0, 0 };
-
-        if (slots[(size_t) r].active.load())
-            for (int s = 0; s < maxNodes; ++s)
-                if (edgeLocked (s, r))
-                    m[s / 64] |= (uint64_t) 1 << (s % 64);
+        Mask m {};
+        for (int s = 0; s < maxNodes; ++s)
+            if (hasBit (accepted[(size_t) s], r))
+                setBit (m, s);
 
         slots[(size_t) r].sourceMask[0].store (m[0], std::memory_order_release);
         slots[(size_t) r].sourceMask[1].store (m[1], std::memory_order_release);
@@ -126,43 +189,12 @@ std::vector<TrackBus::PeerInfo> TrackBus::listPeers (int index) const
         info.peerSendsToMe = p.to.count (me.uid) > 0;
         info.iSend = me.to.count (p.uid) > 0;
         info.peerReceivesFromMe = p.from.count (me.uid) > 0;
+        info.blockedFromPeer = hasBit (blocked[(size_t) i], index);
+        info.blockedToPeer = hasBit (blocked[(size_t) index], i);
         out.push_back (info);
     }
 
     std::sort (out.begin(), out.end(), [] (const PeerInfo& a, const PeerInfo& b)
                { return a.name.compareNatural (b.name) < 0; });
     return out;
-}
-
-bool TrackBus::isInCycle (int index) const
-{
-    if (! juce::isPositiveAndBelow (index, maxNodes))
-        return false;
-
-    std::lock_guard<std::mutex> g (lock);
-
-    // DFS from this node along outgoing edges; a cycle exists if we can get back to it.
-    std::array<bool, maxNodes> seen {};
-    std::vector<int> stack { index };
-
-    while (! stack.empty())
-    {
-        const int s = stack.back();
-        stack.pop_back();
-
-        for (int r = 0; r < maxNodes; ++r)
-        {
-            if (! edgeLocked (s, r))
-                continue;
-            if (r == index)
-                return true;
-            if (! seen[(size_t) r])
-            {
-                seen[(size_t) r] = true;
-                stack.push_back (r);
-            }
-        }
-    }
-
-    return false;
 }
